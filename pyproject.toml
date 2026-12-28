@@ -26,7 +26,7 @@ dependencies = [
   "pyhydrosheds>=0.1.2",
   "shapely>=2.0",
   "tqdm>=4.60",
-  # Flows from 43 agencies. It needs Python 3.13. Without it, fill() still works.
+  # Loads the flows from the agencies. It needs Python 3.13. Without it, fill() still works.
   "rivretrieve>=0.3.2,<0.4; python_version >= '3.13'",
 ]
 
@@ -40,7 +40,7 @@ Documentation = "https://github.com/sofia2027/regauge#readme"
 Issues = "https://github.com/sofia2027/regauge/issues"
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/tools", "/benchmarks", "/CHANGELOG.md"]
+include = ["/src", "/tests", "/examples", "/tools", "/benchmarks", "/CHANGELOG.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/regauge"]
