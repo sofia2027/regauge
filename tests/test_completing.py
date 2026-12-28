@@ -232,3 +232,19 @@ def test_a_place_far_from_any_river(agencies):
 def test_a_place_with_the_end_before_the_start(agencies):
     with pytest.raises(ValueError, match="before the end"):
         rg.at(0.0, 20 * world.KM, start="2006", end="2005")
+
+
+# --- credit ---
+
+
+def test_what_to_cite(capsys):
+    assert rg.citation() is None
+    text = capsys.readouterr().out
+    assert "HydroRIVERS" in text and "gaugelink" in text and "RivRetrieve" in text
+    assert f"regauge {rg.__version__}. https://github.com/sofia2027/regauge" in text
+
+
+def test_which_agencies_to_credit(agencies, monkeypatch, capsys):
+    monkeypatch.setattr(loading, "agency", {"one": "Agency of One"}.get)
+    rg.citation(rg.complete("one:here"))
+    assert "Agency of One (one)" in capsys.readouterr().out

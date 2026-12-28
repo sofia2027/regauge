@@ -240,3 +240,7 @@ def test_real_flows(rivretrieve, monkeypatch, gauge, lowest, highest):
     # The first day that was asked for has to be there, also where the day begins the evening
     # before by the clock of the answer.
     assert flows[gauge].first_valid_index() == day("2008-01-01")
+
+
+def test_the_name_of_an_agency(rivretrieve):
+    assert loading.agency("uk_nrfa") == "UK Centre for Ecology & Hydrology"

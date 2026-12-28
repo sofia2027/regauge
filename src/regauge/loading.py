@@ -59,6 +59,12 @@ def _listed(text: str | None, last: bool) -> pd.Timestamp:
     return tables.day(text[:10], last=last) if text else pd.NaT
 
 
+def agency(provider: str) -> str:
+    """The full name of an agency."""
+    creators = _rivretrieve().describe(provider)["creator"]
+    return " and ".join(one["name"] for one in creators if one["name"] != "RivRetrieve")
+
+
 def flows(names, start: pd.Timestamp, end: pd.Timestamp, *, progress: bool = True):
     """The measured flow of some gauges in m³/s, as a table with one column per gauge that has any.
 
