@@ -7,7 +7,7 @@ A missing value means that the gauge did not measure that day.
 
 1. Flows are compared as logarithms, so that a small flow counts as much as a flood.
 2. Water needs time. The best delay is looked up for each helper, and its flow on the day before
-   and the day after counts as well.
+   and the day after counts as well. So does the season: snow melts later on a higher mountain.
 3. Every helper and every team of helpers is tested on whole years that it has not seen. The best
    helper leads, and others join as long as they make the test better.
 4. Close to a day with a measurement, the estimate is shifted to fit it.
@@ -107,6 +107,10 @@ class _Record:
         self.known = np.isfinite(self.log)
         self.years = flow.index.year.to_numpy()
         self.months = flow.index.month.to_numpy()
+        # The season, as two waves a year.
+        angle = 2 * np.pi * flow.index.day_of_year.to_numpy() / 365.25
+        waves = [wave(times * angle) for times in (1, 2) for wave in (np.sin, np.cos)]
+        self.season = np.column_stack([np.ones(len(flow)), *waves])
         self.columns, self.has, self._tests = {}, {}, {}
         for name in helpers:
             columns = self._columns(helpers[name].to_numpy(float))
@@ -203,7 +207,7 @@ class _Record:
 
     def _predict(self, team, learn: np.ndarray, days: np.ndarray) -> np.ndarray:
         """The logarithm of the flow on some days, learned from other days."""
-        columns = np.hstack([np.ones((len(self.log), 1)), *(self.columns[name] for name in team)])
+        columns = np.hstack([self.season, *(self.columns[name] for name in team)])
         known, target = columns[learn], self.log[learn]
         # A little reluctance keeps the weights sane when two helpers say nearly the same.
         reluctance = 1e-3 * len(known) * np.eye(columns.shape[1])

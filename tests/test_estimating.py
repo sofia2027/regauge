@@ -64,6 +64,15 @@ def test_the_time_that_the_water_needs_is_found(river):
     assert off(done, river, hidden) < 0.07
 
 
+def test_the_season_counts(river):
+    # Snow: here it melts a month later than at the other gauge.
+    season = 2 * np.pi * river.index.day_of_year / 365.25
+    river["here"] = river.above * np.exp(0.8 * np.sin(season))
+    hidden = between(river, "2005-01-01", "2006-12-31")
+    done = rebuild(river.here, river[["above"]], hidden)
+    assert off(done, river, hidden) < 0.03
+
+
 def test_the_range_holds_the_real_flow_on_nine_of_ten_days():
     inside = []
     for seed in range(6):
