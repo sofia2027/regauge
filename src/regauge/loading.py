@@ -18,12 +18,36 @@ from . import tables
 _NOT_MEASURED = ("ndf", "discharge_natural_daily_mean", "discharge_canal_daily_mean")
 #: The same flow again, for days that begin at nine in the morning.
 _TWICE = ("discharge_daily_mean_09hr",)
-#: Hub'Eau answers in pages, and RivRetrieve 0.3.2 only gets the first one. The largest page that
-#: Hub'Eau allows has room for fifty years of one gauge.
-_YEARS_AT_ONCE = {"fr_hubeau": 50}
+#: Not the average of the day, but its lowest and highest flow.
+_NOT_AVERAGE = ("minimum", "maximum")
+#: How many years to ask for in one question. Hub'Eau answers in pages, and RivRetrieve 0.3.2 only
+#: gets the first one. The largest page that Hub'Eau allows has room for fifty years of one gauge.
+#: The others take so long that the bar should move in between.
+_YEARS_AT_ONCE = {
+    "ar_ina": 20,
+    "ar_snih": 20,
+    "cz_chmi": 10,
+    "de_bayern": 25,
+    "fr_hubeau": 50,
+    "it_piemonte": 1,
+    "lt_lhmt": 1,
+    "pe_senamhi": 1,
+}
 _ROWS_PER_PAGE = {"fr_hubeau": 20_000}
-#: These agencies answer for a year or five at a time. Asking since 1800 would take minutes.
-FIRST_YEAR = {"cz_chmi": 1900, "de_bayern": 1900}
+#: Agencies that take a request for every month, year or ten years. Their flows begin later than
+#: 1800, and asking for all the years before would take minutes.
+FIRST_YEAR = {
+    "ar_ina": 1900,
+    "ar_snih": 1900,
+    "cz_chmi": 1900,
+    "de_bayern": 1900,
+    "es_aca": 1900,
+    "it_piemonte": 1990,
+    "lt_lhmt": 2000,
+    "nl_rws": 1900,
+    "pe_senamhi": 2010,
+    "uk_ea": 1880,
+}
 #: These lists say when a gauge was opened and closed.
 _OPEN = {
     "fr_hubeau": ("date_ouverture_station", "date_fermeture_station"),
@@ -33,7 +57,16 @@ _OPEN = {
 _UNKNOWN = pd.NaT, pd.NaT
 #: The more years these agencies are asked for, the longer they take. The others send whole
 #: records, or need as long for one year as for fifty.
-_BY_THE_YEAR = ("cz_chmi", "de_bayern", "usgs_nwis")
+_BY_THE_YEAR = (
+    "ar_ina",
+    "ar_snih",
+    "cz_chmi",
+    "de_bayern",
+    "it_piemonte",
+    "lt_lhmt",
+    "pe_senamhi",
+    "usgs_nwis",
+)
 
 #: What has been loaded since Python was started: which years, and the flow.
 _memory: dict[str, tuple[frozenset[int], pd.Series]] = {}
@@ -120,16 +153,28 @@ def _load(names: list[str], years: list[int], progress: bool) -> tuple[dict, dic
         bar_format="{desc} {percentage:3.0f}% |{bar}| {elapsed}",
         disable=not (progress and questions),
     )
-    pool = ThreadPoolExecutor(4)
-    try:
-        jobs = {pool.submit(_ask, *question): question for question in questions}
-        for job in as_completed(jobs):
-            provider, asked, *_ = jobs[job]
+    failed: dict[str, str] = {}
+
+    def ask(provider: str, asked: list[str], start, end) -> tuple[dict, dict]:
+        message = failed.get(provider)
+        if message is None:
             try:
-                found, wrong = job.result()
+                found, wrong = _ask(provider, asked, start, end)
             except Exception as error:  # Whatever goes wrong at one agency, go on with the others.
                 message = f"{provider} did not answer ({type(error).__name__}: {error})."
-                found, wrong = {}, {f"{provider}:{station}": message for station in asked}
+            else:
+                if found or not wrong:
+                    return found, wrong
+                message = next(iter(wrong.values()))
+            failed[provider] = message
+        return {}, {f"{provider}:{station}": message for station in asked}
+
+    pool = ThreadPoolExecutor(4)
+    try:
+        jobs = {pool.submit(ask, *question): question for question in questions}
+        for job in as_completed(jobs):
+            asked = jobs[job][1]
+            found, wrong = job.result()
             problems.update(wrong)
             for name, flow in found.items():
                 parts.setdefault(name, []).append(flow)
@@ -149,7 +194,7 @@ def _dates(provider: str, stations: list[str]) -> dict:
 def _questions(provider: str, stations: list[str], years: list[int], dates: dict) -> list[tuple]:
     """The gauges and periods to ask an agency for."""
     runs = _runs(years) if provider in _BY_THE_YEAR else [(years[0], years[-1])]
-    at_once = pd.DateOffset(years=_YEARS_AT_ONCE.get(provider, 1000))
+    at_once = _YEARS_AT_ONCE.get(provider)
     questions = []
     for first, last in runs:
         # Water takes some days from one gauge to the next, so ask for some days more.
@@ -164,7 +209,9 @@ def _questions(provider: str, stations: list[str], years: list[int], dates: dict
         start = min(start for start, _ in periods.values())
         end = max(end for _, end in periods.values())
         while start <= end:
-            until = min(start + at_once - pd.Timedelta(days=1), end)
+            until = end
+            if at_once:
+                until = min(start + pd.DateOffset(years=at_once) - pd.Timedelta(days=1), end)
             questions.append((list(periods), start, until))
             start = until + pd.Timedelta(days=1)
     return questions
@@ -220,24 +267,25 @@ def _ask(provider: str, stations: list[str], start, end) -> tuple[dict, dict]:
             problems |= {f"{provider}:{station}": message} if station else everywhere(message)
     wanted = set(zip(series.station_id, series.product_id))
     table = result.to_polars()
-    if series.attrs["made_up"]:
-        table = table.filter(~table["series_id"].is_in(series.attrs["made_up"]))
+    if series.attrs["not_wanted"]:
+        table = table.filter(~table["series_id"].is_in(series.attrs["not_wanted"]))
     return _by_gauge(provider, table, wanted), problems
 
 
 def _series(rr, provider: str, stations: list[str]) -> pd.DataFrame:
     """The daily flows of some gauges: average of the day, and measured."""
     found = rr.find(provider=provider, quantity="discharge", frequency="P1D", on_issue="ignore")
-    columns = ["station_id", "series_id", "product_id", "statistic", "description"]
+    columns = ["station_id", "series_id", "product_id", "published_id", "statistic", "description"]
     table = rr.series(rr.pick(found, station=stations, on_issue="ignore")).select(columns)
     table = pd.DataFrame(table.to_dict(as_series=False), columns=columns)
-    made_up = table.description.astype(str).str.contains("regression", case=False)
-    good = table[~made_up & ~table.product_id.isin(_NOT_MEASURED + _TWICE)]
+    calculated = table.description.astype(str).str.contains("regression", case=False)
+    not_wanted = calculated | table.published_id.isin(_NOT_AVERAGE)
+    good = table[~not_wanted & ~table.product_id.isin(_NOT_MEASURED + _TWICE)]
     average = good.statistic == "mean"
     # Some agencies don't say whether it is the average. Take it if there is nothing better.
     unknown = good.statistic.isna() & ~good.station_id.isin(good.station_id[average])
     good = good[average | unknown].reset_index(drop=True)
-    good.attrs["made_up"] = table.series_id[made_up].tolist()
+    good.attrs["not_wanted"] = table.series_id[not_wanted].tolist()
     return good
 
 

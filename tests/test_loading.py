@@ -60,6 +60,16 @@ def test_no_flows_that_somebody_calculated(rivretrieve):
     assert not set(series.series_id) & set(made_up["series_id"])
 
 
+def test_not_the_lowest_or_the_highest_flow_of_the_day(rivretrieve):
+    # Peru lists three flows as one product and only their ids tell which is which.
+    every = rivretrieve.series(rivretrieve.find(provider="pe_senamhi", on_issue="ignore"))
+    station = every.filter(every["product_id"] == "phisis_daily_flow")["station_id"][0]
+    series = loading._series(rivretrieve, "pe_senamhi", [station])
+    names = dict(every.select("series_id", "published_id").rows())
+    assert [names[one] for one in series.series_id] == ["current"]
+    assert {names[one] for one in series.attrs["not_wanted"]} == {"minimum", "maximum"}
+
+
 def test_a_flow_whose_kind_is_unknown_is_better_than_none(rivretrieve):
     sweden = loading.gauges().query("provider_id == 'se_smhi'").station_id.iloc[0]
     assert len(loading._series(rivretrieve, "se_smhi", [sweden])) == 1
@@ -80,6 +90,14 @@ def test_agencies_that_take_long_are_asked_for_the_years_that_are_needed():
         (["a", "b"], day("1949-12-22"), day("1954-01-10")),
         (["a", "b"], day("2019-12-22"), day("2021-01-10")),
     ]
+
+
+def test_long_questions_are_asked_in_parts_so_that_the_bar_moves():
+    asked = loading._questions("lt_lhmt", ["a"], [2001, 2002, 2003], {})
+    assert [start for _, start, _ in asked] == [
+        day(f"{year}-12-22") for year in (2000, 2001, 2002, 2003)
+    ]
+    assert asked[-1][2] == day("2004-01-10")
 
 
 def test_nobody_is_asked_for_the_future(monkeypatch):
@@ -210,6 +228,14 @@ def test_an_agency_that_does_not_answer_does_not_stop_the_others(agency):
     # Next time it may answer.
     loading.flows(["broken:x"], [2005], progress=False)
     assert agency.asked[-1][0] == "broken"
+
+
+def test_an_agency_that_fails_is_not_asked_for_the_other_years(agency, monkeypatch):
+    monkeypatch.setitem(loading._YEARS_AT_ONCE, "broken", 1)
+    _, problems = loading.flows(["broken:x", "broken:y"], range(1950, 2020), progress=False)
+    assert set(problems) == {"broken:x", "broken:y"}
+    # It works on four questions at a time.
+    assert len(agency.asked) <= 4
 
 
 def test_a_part_of_a_flow_is_not_taken_for_all_of_it(agency):
