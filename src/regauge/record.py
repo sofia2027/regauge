@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -30,6 +30,8 @@ class Record:
 
     ``error`` is how far off an estimated day typically is, in percent, going by tests on years
     that the estimate had not seen. ``test`` compares the hidden days with the estimates.
+
+    ``notes`` are things that you should know about this record.
     """
 
     days: pd.DataFrame
@@ -39,6 +41,7 @@ class Record:
     gauge: str = ""
     name: str = ""
     unit: str = ""
+    notes: list[str] = field(default_factory=list)
 
     def __repr__(self) -> str:
         counts = self.days.kind.value_counts()
@@ -67,6 +70,8 @@ class Record:
         used = self.helpers[self.helpers.days > 0]
         if len(used):
             lines += ["", "With the help of", *_listing(used)]
+        if self.notes:
+            lines += ["", *self.notes]
         return "\n".join(lines)
 
     def to_csv(self, path) -> None:

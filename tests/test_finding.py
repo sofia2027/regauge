@@ -14,11 +14,12 @@ def made_up_world(monkeypatch):
     monkeypatch.setattr(loading, "gauges", world.gauges)
     monkeypatch.setattr(finding.gl, "place", world.place)
     monkeypatch.setattr(finding.hs, "rivers", world.rivers)
-    finding.for_gauge.cache_clear()
-    finding.for_place.cache_clear()
+    searches = finding.for_gauge, finding.for_place
+    for search in searches:
+        search.cache_clear()
     yield
-    finding.for_gauge.cache_clear()
-    finding.for_place.cache_clear()
+    for search in searches:
+        search.cache_clear()
 
 
 def test_the_gauges_that_can_help_a_gauge():

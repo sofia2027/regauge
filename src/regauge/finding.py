@@ -34,6 +34,9 @@ _REGIONS = dict(
     )
 )
 
+#: These gauges measure the same water.
+_SAME = ("same gauge", "same place")
+
 
 def gauges(text: str | None = None, *, near: tuple[float, float] | None = None) -> pd.DataFrame:
     """The gauges that publish a daily flow, to look up the id of yours.
@@ -60,21 +63,45 @@ def gauges(text: str | None = None, *, near: tuple[float, float] | None = None) 
     return found
 
 
-@cache
-def for_gauge(gauge: str) -> tuple[pd.Series, pd.DataFrame]:
-    """A gauge, and the gauges that can help it, the most promising first."""
+def look_up(gauge: str) -> pd.Series:
+    """What the list says about one gauge."""
     table = loading.gauges()
     if gauge not in table.index:
         raise ValueError(f"There is no gauge {gauge!r} with a daily flow.{_hint(table, gauge)}")
-    here = table.loc[gauge]
+    return table.loc[gauge]
+
+
+@cache
+def for_gauge(gauge: str) -> tuple[pd.Series, pd.DataFrame]:
+    """A gauge, and the gauges that can help it, the most promising first."""
+    here = look_up(gauge)
     if np.isnan(here.latitude):
         raise ValueError(
             f"RivRetrieve doesn't know where {gauge!r} is, so its neighbours can't be looked up. "
             "Name them yourself with helpers=[...]."
         )
-    nearby = _nearby(table, here.latitude, here.longitude, here.drainage_area_km2)
+    nearby = _nearby(loading.gauges(), here.latitude, here.longitude, here.drainage_area_km2)
     placed = gl.place(nearby)
     return placed.loc[gauge], _helpers(placed, gauge)
+
+
+def named(gauge: str, helpers: list[str]) -> pd.DataFrame:
+    """The gauges that the user wants as the helpers of a gauge."""
+    here = look_up(gauge)
+    table = pd.DataFrame([look_up(name) for name in helpers if name != gauge])
+    if table.empty:
+        raise ValueError("Name at least one other gauge in helpers=[...].")
+    return pd.DataFrame(
+        {
+            "gauge": table.index,
+            "name": table.station_name.to_numpy(),
+            "where": "close by",
+            "km": _km(table.latitude, table.longitude, here.latitude, here.longitude),
+            "drains_km2": table.drainage_area_km2.to_numpy(float),
+            "opened": pd.DatetimeIndex(table.opened),
+            "closed": pd.DatetimeIndex(table.closed),
+        }
+    )
 
 
 @cache
@@ -134,6 +161,8 @@ def _helpers(placed: pd.DataFrame, here: str) -> pd.DataFrame:
             "where": "close by",
             "km": _km(others.latitude, others.longitude, place.latitude, place.longitude),
             "drains_km2": others.drains_km2.to_numpy(float),
+            "opened": others.opened.to_numpy(),
+            "closed": others.closed.to_numpy(),
             "site": others.site.to_numpy(),
         },
         index=others.index.rename(None),
@@ -148,10 +177,11 @@ def _helpers(placed: pd.DataFrame, here: str) -> pd.DataFrame:
 
     river = helpers["where"].isin(["upstream", "downstream"])
     apart = np.log(helpers.drains_km2 / place.drains_km2).abs().fillna(1.5)
+    helpers.loc[river & (helpers.km <= 0.5) & (apart < 0.2), "where"] = "same place"
     helpers["expected"] = np.exp(
         -0.717 - 0.434 * river + 0.125 * apart + 0.054 * np.log1p(straight)
     )
-    helpers.loc[helpers["where"] == "same gauge", "expected"] = 0.05
+    helpers.loc[helpers["where"].isin(_SAME), "expected"] = 0.05
     helpers["km"] = helpers.km.astype(float).round(1)
     return helpers.loc[_order(helpers, here)].reset_index(drop=True)
 
@@ -167,7 +197,7 @@ def _order(helpers: pd.DataFrame, here: str) -> pd.Index:
     again = table.groupby("site").cumcount() > 0
     kind = table["where"].where(~table["where"].isin(["upstream", "downstream"]), "river")
     turn = table[~again].groupby(kind[~again]).cumcount().reindex(table.index).fillna(0)
-    turn = turn.where(kind != "close by", 1.7 * turn + 1.5).where(kind != "same gauge", -1)
+    turn = turn.where(kind != "close by", 1.7 * turn + 1.5).where(~kind.isin(_SAME), -1)
     return table.assign(again=again, turn=turn).sort_values(["again", "turn"], kind="stable").index
 
 

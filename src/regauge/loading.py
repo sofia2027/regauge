@@ -21,6 +21,8 @@ _TWICE = ("discharge_daily_mean_09hr",)
 #: Hub'Eau answers in pages, and RivRetrieve 0.3.2 only gets the first one. A page has room for
 #: one gauge and five years.
 _YEARS_PER_PAGE = {"fr_hubeau": 5}
+#: These agencies answer for a year or five at a time. Asking since 1800 would take minutes.
+FIRST_YEAR = {"cz_chmi": 1900, "de_bayern": 1900}
 #: These lists say when a gauge was opened and closed.
 _OPEN = {
     "fr_hubeau": ("date_ouverture_station", "date_fermeture_station"),

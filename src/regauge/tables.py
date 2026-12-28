@@ -35,10 +35,19 @@ def flows(table) -> pd.DataFrame:
     return _numbers(_by_day(table))
 
 
+def today() -> pd.Timestamp:
+    return pd.Timestamp.today().normalize()
+
+
+def check_order(first: pd.Timestamp, last: pd.Timestamp) -> None:
+    if last < first:
+        raise ValueError(f"The start, {first:%Y-%m-%d}, has to be before the end, {last:%Y-%m-%d}.")
+
+
 def day(given, *, last: bool = False) -> pd.Timestamp:
     """The first day, or the last one, of what people write: 2020, "2020-05" or "2020-05-17"."""
     if isinstance(given, str) and given.strip().lower() == "today":
-        return pd.Timestamp.today().normalize()
+        return today()
     try:
         if isinstance(given, (str, Integral)):
             period = pd.Period(str(given))

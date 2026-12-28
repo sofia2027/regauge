@@ -57,8 +57,7 @@ def ask(flow: pd.Series, start, end, hide) -> Asked:
     """Which days are wanted, given what the user asked for."""
     first = flow.first_valid_index() if start is None else tables.day(start)
     last = flow.last_valid_index() if end is None else tables.day(end, last=True)
-    if last < first:
-        raise ValueError(f"The start, {first:%Y-%m-%d}, has to be before the end, {last:%Y-%m-%d}.")
+    tables.check_order(first, last)
     calendar = pd.date_range(
         min(first, flow.index[0]) - _MARGIN, max(last, flow.index[-1]) + _MARGIN, name="date"
     )
@@ -77,6 +76,7 @@ def ask(flow: pd.Series, start, end, hide) -> Asked:
     known = int((flow.notna().to_numpy() & ~hidden).sum())
     if wanted.any() and known < estimating.LEAST_DAYS:
         raise ValueError(
-            f"There are only {known} measured days to learn from. It takes at least two years."
+            f"There are only {known} measured days to learn from. It takes at least two years. "
+            "regauge.at(latitude, longitude) estimates a flow without a record."
         )
     return Asked(flow, wanted, hidden, inside)

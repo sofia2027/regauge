@@ -55,8 +55,8 @@ def gauges():
 def place(table):
     """Stands in for gaugelink.place().
 
-    A place that isn't one of the gauges is put on the main river, 20 km from the mouth. North
-    of 1 degree there is no river.
+    A place that isn't one of the gauges is put on the main river, below the place where the
+    side river joins. North of 1 degree there is no river.
     """
     rows = []
     for row in table.itertuples():
@@ -67,7 +67,8 @@ def place(table):
             land, piece, km, first, last, site = np.nan, None, np.nan, np.nan, np.nan, name
         else:
             asked = row.drainage_area_km2
-            land, piece, km, first, last, site = asked if asked > 0 else 9_900, 101, 20, 0, 4, name
+            km = row.longitude / KM
+            land, piece, first, last, site = asked if asked > 0 else 9_900, 101, 0, 4, name
         rows.append((name, piece, km, land, first, last, site))
     columns = ["gauge", "river_id", "km_to_mouth", "drains_km2", "branch_first", "branch_last"]
     placed = pd.DataFrame(rows, columns=[*columns, "site"], index=table.index)
