@@ -72,8 +72,8 @@ _UNKNOWN = pd.NaT, pd.NaT
 #: What RivRetrieve says when an agency gives two different flows for one day. It then refuses
 #: everything that was asked for this gauge.
 _TWO_FLOWS = re.compile(r"duplicate timestamp conflict at (\d{4}-\d\d-\d\d)")
-#: Go around so many of these days, each time with two more questions. No Dutch gauge has more
-#: than one, except for a canal with a value every ten minutes that calls each the day's average.
+#: Go around so many of these days, each time with two more questions. Megen on the Meuse has two. A
+#: canal in Smeermaas has hundreds: a value every ten minutes, each called the day's average.
 _AT_MOST = 2
 #: RivRetrieve looks so much further than the period that it is asked for.
 _FURTHER = pd.Timedelta(days=2)
