@@ -17,7 +17,8 @@ record = rg.fill(hole, pd.DataFrame({"neighbour": flow * 2}))
 print(record)
 assert np.allclose(record.days.flow["2005"], flow["2005"], rtol=0.05)
 
-gauges = rg.gauges()
-assert len(gauges) > 60_000
-assert gauges.opened["nl_rws:tiel.waal"].year == 1989
+assert len(rg.gauges()) > 60_000
+waal = rg.gauges("nl_rws:tiel.waal")
+print(waal.to_string())
+assert waal.opened.tolist() == [1989]
 rg.citation()
