@@ -1,0 +1,93 @@
+"""What people see: the text, the picture and the file."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import regauge as rg
+
+HELPERS = ["above", "below", "other"]
+
+
+@pytest.fixture
+def broken(river):
+    flow = river.here.copy()
+    flow["2005-03-01":"2005-03-20"] = np.nan
+    return flow[:"2008-12-31"]
+
+
+@pytest.fixture
+def record(river, broken):
+    return rg.fill(broken, river[HELPERS], hide=("2006", "2007"))
+
+
+def test_the_text_says_what_was_measured_and_what_was_not(river, broken):
+    text = str(rg.fill(broken, river[HELPERS]))
+    assert "2000-01-01 to 2008-12-31" in text
+    assert "3,268 days measured" in text
+    assert "20 days estimated, typically" in text
+    assert "above" in text
+    assert "still empty" not in text
+    assert "Hidden" not in text
+
+
+def test_the_text_of_a_test(record):
+    text = repr(record)
+    assert "730 measured days were hidden" in text
+    assert f"{record.test['error']:.0f}%" in text
+
+
+def test_the_text_when_nothing_was_missing(river):
+    text = str(rg.fill(river.here, river[HELPERS]))
+    assert "No day is missing" in text
+    assert "estimated" not in text
+
+
+def test_the_text_when_nobody_can_help(river, broken):
+    noise = pd.DataFrame(
+        {"noise": np.random.default_rng(1).lognormal(size=len(river))}, river.index
+    )
+    text = str(rg.fill(broken, noise))
+    assert "20 days still empty" in text
+
+
+def test_the_file_can_be_read_again(record, tmp_path):
+    record.to_csv(tmp_path / "complete.csv")
+    again = pd.read_csv(tmp_path / "complete.csv", index_col="date", parse_dates=True)
+    assert list(again) == ["flow", "kind", "low", "high", "real"]
+    assert np.allclose(again.flow, record.days.flow)
+    assert (
+        (tmp_path / "complete.csv")
+        .read_text(encoding="utf-8")
+        .startswith("date,flow,kind,low,high")
+    )
+
+
+def test_estimates_do_not_pretend_to_be_exact(record):
+    estimated = record.days[record.days.kind == "estimated"]
+    for column in ("flow", "low", "high"):
+        digits = estimated[column].map(lambda x: len(f"{x:.12g}".replace(".", "").strip("0")))
+        assert digits.max() <= 4
+
+
+def test_the_picture(record):
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    ax = record.plot()
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert labels == ["measured", "estimated", "9 of 10 days lie in here", "measured, but hidden"]
+    assert ax.get_ylabel() == "flow"
+    first, last = ax.get_xlim()
+    part = record.plot("2006-01", "2006-06").get_xlim()
+    assert part[0] > first and part[1] < last
+
+
+def test_a_picture_on_your_own_axes(river, broken):
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+
+    ax = plt.figure().add_subplot()
+    assert rg.fill(broken, river[HELPERS]).plot(ax=ax) is ax
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert "measured, but hidden" not in labels
+    plt.close("all")
