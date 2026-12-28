@@ -434,8 +434,10 @@ def test_two_different_flows_that_do_not_go_away(rivretrieve, monkeypatch):
     assert len(asked) == 3
 
 
-def test_two_different_flows_on_many_days(rivretrieve, monkeypatch):
-    # At the canal in Smeermaas there are so many that asking around each of them would take hours.
+@pytest.fixture
+def two_flows_on_many_days(rivretrieve, monkeypatch):
+    """At the canal in Smeermaas there are so many of these days that asking around each of them
+    would take hours."""
     polars, asked = pytest.importorskip("polars"), []
 
     def fetch(chosen, *, start, end, **_):
@@ -455,12 +457,30 @@ def test_two_different_flows_on_many_days(rivretrieve, monkeypatch):
         return SimpleNamespace(issues=[issue], to_polars=lambda: answer(polars, []))
 
     monkeypatch.setattr(rivretrieve, "fetch", fetch)
+    return asked
+
+
+def test_two_different_flows_on_many_days(two_flows_on_many_days):
     start, end = day("2020-01-01"), day("2023-12-31")
     flows, problems = loading._ask("nl_rws", ["tiel.waal"], start, end)
     assert "duplicate timestamp" in problems["nl_rws:tiel.waal"]
-    assert len(asked) < 10
+    assert len(two_flows_on_many_days) < 10
     # What came before is fine.
     assert day("2020-01-15") in flows["nl_rws:tiel.waal"].index
+
+
+def test_asking_again_does_not_help_against_two_different_flows(
+    two_flows_on_many_days, monkeypatch
+):
+    monkeypatch.setattr(loading, "_memory", {})
+    monkeypatch.setattr(loading, "_contradicting", {})
+    flows, problems = loading.flows(["nl_rws:tiel.waal"], [2020, 2021], progress=False)
+    times = len(two_flows_on_many_days)
+    again, still = loading.flows(["nl_rws:tiel.waal"], [2020, 2021], progress=False)
+    assert len(two_flows_on_many_days) == times
+    pd.testing.assert_frame_equal(flows, again)
+    assert "duplicate timestamp" in problems["nl_rws:tiel.waal"]
+    assert still == problems
 
 
 @pytest.mark.network

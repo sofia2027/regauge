@@ -93,6 +93,9 @@ _BY_THE_YEAR = (
 
 #: What has been loaded since Python was started: which years, and the flow.
 _memory: dict[str, tuple[frozenset[int], pd.Series]] = {}
+#: Gauges with two flows for one day, which years were asked for, and what to say about it. Asking
+#: again would not help.
+_contradicting: dict[str, tuple[set[int], str]] = {}
 
 
 @cache
@@ -149,8 +152,13 @@ def flows(names, years, *, progress: bool = True) -> tuple[pd.DataFrame, dict[st
     for name in missing:
         before, flow = _memory.get(name, nothing)
         found[name] = _join([flow, *found.get(name, [])])
+        if _TWO_FLOWS.search(problems.get(name, "")):
+            _contradicting[name] = set(years), problems.pop(name)
         if name not in problems:
             _memory[name] = before | set(years), found[name]
+    for name, (when, problem) in _contradicting.items():
+        if name in names and not when.isdisjoint(years):
+            problems[name] = problem
     calendar = pd.date_range(f"{years[0]}-01-01", f"{years[-1]}-12-31", name="date")
     table = {}
     for name in names:
