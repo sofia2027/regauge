@@ -244,6 +244,37 @@ def test_nobody_is_left_out_where_the_map_is_wrong_about_everybody(agencies):
     assert record.notes == []
 
 
+def test_a_canal_is_left_out_where_the_map_is_wrong_about_everybody(agencies):
+    # In a dry country the map has too much water in every river, but a canal has even less.
+    del agencies.flows["one:close"]
+    agencies.flows = {name: flow / 50 for name, flow in agencies.flows.items()}
+    agencies.flows["one:here"] = agencies.flows["one:here"] / 20
+    record = rg.at(0.0, 20 * world.KM, start="2003", end="2006")
+    assert set(record.helpers.gauge) == {"one:above", "one:below"}
+    assert "one:here" in record.notes[0]
+
+
+def test_a_canal_is_left_out_where_the_map_knows_no_flow(agencies, monkeypatch):
+    # Where a river splits, the map doesn't know how the water is divided.
+    whole = finding.for_place
+
+    def split(*place):
+        here, helpers = whole(*place)
+        return here, helpers.assign(usual=np.nan)
+
+    monkeypatch.setattr(finding, "for_place", split)
+    agencies.flows["one:here"] = agencies.flows["one:here"] / 20
+    record = rg.at(0.0, 20 * world.KM, start="2003", end="2006")
+    assert set(record.helpers.gauge) == {"one:above", "one:below", "one:close"}
+    assert "one:here" in record.notes[0]
+
+
+def test_a_river_that_is_always_dry(agencies):
+    agencies.flows = {name: flow * 0 for name, flow in agencies.flows.items()}
+    record = rg.at(0.0, 20 * world.KM, start="2003", end="2006")
+    assert (record.days.flow == 0).all()
+
+
 def test_a_place_far_from_any_river(agencies):
     with pytest.raises(ValueError, match="not on a river"):
         rg.at(2.0, 0.5)

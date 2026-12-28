@@ -183,13 +183,19 @@ def _load(order: list[str], years, enough, progress: bool) -> tuple[pd.DataFrame
 def _on_the_river(flows: pd.DataFrame, about: pd.DataFrame) -> pd.DataFrame:
     """The gauges with about as much water as the map has for the river that they were put on.
 
-    Where that is nobody, as in a desert, it is the map that is wrong.
+    Where that is nobody, as in a desert, it is the map that is wrong. And where a river splits,
+    the map doesn't know. Then the gauge with the most water for its size is the measure: a canal
+    has less than the river next to it.
     """
-    usual = about.set_index("gauge").usual.reindex(flows.columns)
+    about = about.set_index("gauge").reindex(flows.columns)
+    water = flows.mean()
     with np.errstate(divide="ignore"):
-        off = np.log(flows.mean() / usual).abs()
-    fits = ~(off > np.log(OFF_THE_MAP))
-    return flows.loc[:, fits] if fits.any() else flows
+        off = np.log(water / about.usual).abs()
+        here = np.log(water * about.larger)
+    fits = off <= np.log(OFF_THE_MAP)
+    if fits.any():
+        return flows.loc[:, fits | about.usual.isna()]
+    return flows.loc[:, ~(here < here.max() - np.log(OFF_THE_MAP))]
 
 
 def _open(about: pd.DataFrame, days: pd.DatetimeIndex, least: int = 1) -> np.ndarray:
