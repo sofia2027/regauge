@@ -123,7 +123,7 @@ def make(
     ``about`` describes the helpers. It has the same index as ``estimate.helpers``.
     """
     # Four digits are more than an estimate can know, and they are easier to read.
-    made = estimate.days.map(lambda value: float(f"{value:.4g}"))
+    made = estimate.days.apply(lambda column: column.map(lambda value: float(f"{value:.4g}")))
     days = pd.DataFrame({"flow": flow.where(~wanted, made.flow)})
     kinds = np.where(days.flow.isna(), "missing", np.where(wanted, "estimated", "measured"))
     days["kind"] = kinds
