@@ -1,6 +1,7 @@
 """Finding the gauges that can help, in a made-up world (see world.py)."""
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import regauge as rg
@@ -124,6 +125,29 @@ def test_a_place_far_from_any_river():
 def test_a_place_that_is_not_on_earth(lat, lon):
     with pytest.raises(ValueError, match="latitude"):
         finding.for_place(lat, lon, None, None)
+
+
+def test_a_place_right_at_a_gauge():
+    _, helpers = finding.for_place(0.0, 10.2 * world.KM, None, None)
+    helpers = helpers.set_index("gauge")
+    assert helpers["where"]["one:below"] == "same place"
+    assert helpers.expected["one:below"] < 0.05
+
+
+def test_a_gauge_whose_agency_leaves_out_its_land(monkeypatch):
+    # An agency that says how much land drains to nearly all its gauges leaves it out for canals
+    # and drain pipes. They are no help for a river.
+    odd = world.gauges()
+    more = pd.concat([odd.iloc[[0]]] * 12).assign(latitude=50.0)
+    more.index = [f"one:{i}" for i in range(12)]
+    more["station_id"] = more.index.str.partition(":").get_level_values(2)
+    table = pd.concat([odd, more]).rename_axis("gauge")
+    monkeypatch.setattr(loading, "gauges", lambda: table)
+    monkeypatch.setattr(finding, "NEAREST", 8)
+    _, helpers = finding.for_gauge("one:here")
+    assert "one:dry" not in set(helpers.gauge)
+    here, _ = finding.for_gauge("one:dry")
+    assert here.station_name == "Dry Mill"
 
 
 def test_looking_up_the_id_of_a_gauge():

@@ -54,7 +54,7 @@ class Record:
         if measured:
             lines.append(f"{measured:9,} days measured")
         if estimated:
-            lines.append(f"{estimated:9,} days estimated, typically {self.error:.0f}% off")
+            lines.append(f"{estimated:9,} days estimated, typically {_percent(self.error)} off")
         if missing:
             lines.append(f"{missing:9,} days still empty, because no gauge can help there")
         if not estimated and not missing:
@@ -63,7 +63,7 @@ class Record:
             lines += [
                 "",
                 f"{self.test['days']:,} measured days were hidden as a test. The estimates are "
-                f"typically {self.test['error']:.0f}% off,",
+                f"typically {_percent(self.test['error'])} off,",
                 f"and on {self.test['inside']:.0f}% of the days the real flow lies between "
                 "low and high.",
             ]
@@ -149,12 +149,20 @@ def _test(days: pd.DataFrame) -> dict | None:
     }
 
 
+def _percent(error: float) -> str:
+    return "less than 1%" if error < 0.5 else f"{error:.0f}%"
+
+
+def _short(name: str, most: int = 40) -> str:
+    return name if len(name) <= most else name[: most - 1].rstrip() + "…"
+
+
 def _listing(used: pd.DataFrame, most: int = 8) -> list[str]:
     """One line per helper, in columns."""
     shown = used.head(most)
     columns = [shown.gauge.astype(str)]
     if "name" in shown:
-        columns.append(shown["name"].astype(str).str.slice(0, 40))
+        columns.append(shown["name"].map(_short))
         columns.append(shown["where"].astype(str))
     columns.append(shown.days.map("{:,} days".format))
     widths = [column.str.len().max() for column in columns]

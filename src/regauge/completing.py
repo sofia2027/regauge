@@ -10,10 +10,10 @@ from . import estimating, filling, finding, loading, record, tables
 #: Gauges are loaded this many at a time,
 AT_A_TIME = 6
 #: until this many can help on nearly every day,
-ENOUGH = 5
+ENOUGH = 4
 #: or this many were tried.
 MOST = 24
-#: More years than this don't make the estimates better, see benchmarks/README.md.
+#: More helpers or more years make hardly any difference, see benchmarks/README.md.
 YEARS_TO_LEARN = 15
 
 
@@ -100,7 +100,7 @@ def at(
     order = about.gauge[_open(about, days)].tolist()
 
     def enough(flows: pd.DataFrame) -> bool:
-        return (flows.notna().sum(axis=1) >= estimating.TEAM).mean() > 0.95
+        return (flows.notna().sum(axis=1) >= ENOUGH).mean() > 0.9
 
     flows, notes = _load(order, first, last, enough, progress)
     for name in about.gauge[(about["where"] == "same place") & about.gauge.isin(flows.columns)]:
@@ -143,7 +143,7 @@ def _helpers_of(asked: filling.Asked, about: pd.DataFrame, progress: bool):
     def enough(flows: pd.DataFrame) -> bool:
         there = flows.notna()
         teachers = there.columns[there.loc[calendar[known]].sum() >= estimating.LEAST_DAYS]
-        return (there.loc[calendar[wanted], teachers].sum(axis=1) >= ENOUGH).mean() > 0.95
+        return (there.loc[calendar[wanted], teachers].sum(axis=1) >= ENOUGH).mean() > 0.9
 
     order = about.gauge[could].tolist()
     return _load(order, calendar[first], calendar[last], enough, progress)

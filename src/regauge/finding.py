@@ -36,6 +36,9 @@ _REGIONS = dict(
 
 #: These gauges measure the same water.
 _SAME = ("same gauge", "same place")
+#: An agency that knows the land of this share of its gauges leaves it out where there is none:
+#: at canals and drain pipes. They are no help.
+_NEARLY_ALL = 0.85
 
 
 def gauges(text: str | None = None, *, near: tuple[float, float] | None = None) -> pd.DataFrame:
@@ -80,8 +83,9 @@ def for_gauge(gauge: str) -> tuple[pd.Series, pd.DataFrame]:
             f"RivRetrieve doesn't know where {gauge!r} is, so its neighbours can't be looked up. "
             "Name them yourself with helpers=[...]."
         )
-    nearby = _nearby(loading.gauges(), here.latitude, here.longitude, here.drainage_area_km2)
-    placed = gl.place(nearby)
+    table = loading.gauges()
+    nearby = _nearby(table, here.latitude, here.longitude, here.drainage_area_km2)
+    placed = gl.place(table.loc[nearby.index.union([gauge])])
     return placed.loc[gauge], _helpers(placed, gauge)
 
 
@@ -131,7 +135,7 @@ def for_place(lat, lon, area_km2, river) -> tuple[pd.Series, pd.DataFrame]:
     place = placed.loc["place:here"]
     if place.sure == "none":
         raise ValueError(f"The place {lat}, {lon} is not on a river: {place.why}.")
-    helpers = _helpers(placed, "place:here")
+    helpers = _helpers(placed, "place:here").replace({"where": {"same gauge": "same place"}})
     size = _average_flow(placed)
     larger = size["place:here"] / size.reindex(helpers.gauge)
     # Where the map knows no flow, as in a desert, the land has to do.
@@ -142,6 +146,9 @@ def for_place(lat, lon, area_km2, river) -> tuple[pd.Series, pd.DataFrame]:
 
 def _nearby(table: pd.DataFrame, lat: float, lon: float, area: float) -> pd.DataFrame:
     """The nearest gauges, and the nearest ones of about the same size."""
+    known = table.drainage_area_km2 > 0
+    nearly_all = known.groupby(table.provider_id).transform("mean") > _NEARLY_ALL
+    table = table[known | ~nearly_all]
     km = pd.Series(_km(table.latitude, table.longitude, lat, lon), table.index).dropna()
     close = km.nsmallest(NEAREST).index
     if area > 0:
@@ -181,7 +188,7 @@ def _helpers(placed: pd.DataFrame, here: str) -> pd.DataFrame:
     helpers["expected"] = np.exp(
         -0.717 - 0.434 * river + 0.125 * apart + 0.054 * np.log1p(straight)
     )
-    helpers.loc[helpers["where"].isin(_SAME), "expected"] = 0.05
+    helpers.loc[helpers["where"].isin(_SAME), "expected"] = 0.02
     helpers["km"] = helpers.km.astype(float).round(1)
     return helpers.loc[_order(helpers, here)].reset_index(drop=True)
 

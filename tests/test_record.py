@@ -37,6 +37,24 @@ def test_the_text_of_a_test(record):
     assert f"{record.test['error']:.0f}%" in text
 
 
+def test_the_text_when_a_helper_measures_the_same_water(river, broken):
+    text = str(rg.fill(broken, river[["here"]]))
+    assert "20 days estimated, typically less than 1% off" in text
+
+
+def test_long_names_are_shortened(record):
+    record.helpers["name"] = "A very long name of a gauge that goes on and on"
+    record.helpers["where"] = "same gauge"
+    assert "A very long name of a gauge that goes o…  same gauge" in str(record)
+    record.helpers["name"] = "Mill"
+    assert "Mill  same gauge" in str(record)
+
+
+def test_the_notes(record):
+    record.notes = ["Something to know."]
+    assert str(record).endswith("\n\nSomething to know.")
+
+
 def test_the_text_when_nothing_was_missing(river):
     text = str(rg.fill(river.here, river[HELPERS]))
     assert "No day is missing" in text
