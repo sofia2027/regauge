@@ -86,9 +86,15 @@ class Record:
         """Draw the flow, all of it or from ``start`` to ``end``. Returns the matplotlib axes."""
         import matplotlib.pyplot as plt
 
-        first = None if start is None else tables.day(start)
-        last = None if end is None else tables.day(end, last=True)
+        opened, closed = self.days.index[[0, -1]]
+        first = opened if start is None else tables.day(start)
+        last = closed if end is None else tables.day(end, last=True)
         days = self.days.loc[first:last]
+        if days.empty:
+            raise ValueError(
+                f"There is nothing to draw from {first:%Y-%m-%d} to {last:%Y-%m-%d}. "
+                f"The record goes from {opened:%Y-%m-%d} to {closed:%Y-%m-%d}."
+            )
         ours = ax is None
         if ours:
             ax = plt.figure(figsize=(10, 4), layout="constrained").add_subplot()

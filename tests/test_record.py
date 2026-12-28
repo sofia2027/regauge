@@ -154,6 +154,12 @@ def test_a_picture_without_anything_in_it(broken):
     assert ax.get_legend() is None
 
 
+@pytest.mark.parametrize("years", [(2019, 2020), (2005, 2003), (None, 1930)])
+def test_a_picture_of_days_that_are_not_in_the_record(record, years):
+    with pytest.raises(ValueError, match="The record goes from 2000-01-01 to 2008-12-31"):
+        record.plot(*years)
+
+
 def test_a_picture_on_your_own_axes(river, broken):
     pytest.importorskip("matplotlib").use("Agg")
     import matplotlib.pyplot as plt
