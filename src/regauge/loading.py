@@ -59,56 +59,74 @@ def _listed(text: str | None, last: bool) -> pd.Timestamp:
 def flows(names, start: pd.Timestamp, end: pd.Timestamp, *, progress: bool = True):
     """The measured flow of some gauges in m³/s, as a table with one column per gauge that has any.
 
-    Also gives a dict that says what went wrong, by agency.
+    Also gives a dict that says, by gauge, what went wrong.
     """
-    missing = [name for name in dict.fromkeys(names) if not _remembered(name, start, end)]
-    problems = {}
-    by_provider: dict[str, list[str]] = {}
+    names = list(dict.fromkeys(names))
+    missing = [name for name in names if not _remembered(name, start, end)]
+    found, problems = _load(missing, start, end, progress)
     for name in missing:
-        provider, _, station = name.partition(":")
-        by_provider.setdefault(provider, []).append(station)
-    with tqdm(total=len(missing), desc="Loading flows", unit="gauge", disable=not progress) as bar:
-        for provider, stations in by_provider.items():
-            found, problem = _load(provider, stations, start, end)
-            if problem:
-                problems[provider] = problem
-            else:
-                for station in stations:
-                    name = f"{provider}:{station}"
-                    _memory[name] = start, end, found.get(name, pd.Series(dtype=float))
-            bar.update(len(stations))
+        flow = found.get(name, pd.Series(dtype=float, index=pd.DatetimeIndex([])))
+        if name not in problems:
+            _memory[name] = start, end, flow
+        found[name] = flow
     calendar = pd.date_range(start, end, name="date")
-    known = {name: _memory[name][2].reindex(calendar) for name in names if name in _memory}
-    known = {name: flow for name, flow in known.items() if flow.notna().any()}
-    return pd.DataFrame(known, index=calendar), problems
+    table = {}
+    for name in names:
+        flow = found[name] if name in found else _memory[name][2]
+        flow = flow.reindex(calendar)
+        if flow.notna().any():
+            table[name] = flow
+    return pd.DataFrame(table, index=calendar), problems
 
 
 def _remembered(name: str, start: pd.Timestamp, end: pd.Timestamp) -> bool:
     return name in _memory and _memory[name][0] <= start and _memory[name][1] >= end
 
 
-def _load(provider: str, stations: list[str], start, end) -> tuple[dict, str | None]:
-    """The flows of some gauges of one agency, and what went wrong."""
-    names = [f"{provider}:{station}" for station in stations]
-    questions = _questions(provider, stations, start, end, _dates(names))
+def _load(names: list[str], start, end, progress: bool) -> tuple[dict, dict]:
+    """Ask the agencies, several at a time. RivRetrieve knows how much each of them can take."""
+    stations: dict[str, list[str]] = {}
+    for name in names:
+        provider, _, station = name.partition(":")
+        stations.setdefault(provider, []).append(station)
+    questions = [
+        (provider, *question)
+        for provider, asked in stations.items()
+        for question in _questions(provider, asked, start, end, _dates(provider, asked))
+    ]
     parts: dict[str, list[pd.Series]] = {}
-    with ThreadPoolExecutor(4) as pool:
-        for answer in as_completed([pool.submit(_ask, provider, *asked) for asked in questions]):
+    problems: dict[str, str] = {}
+    bar = tqdm(
+        total=sum(len(asked) for _, asked, *_ in questions),
+        desc="Loading flows",
+        bar_format="{desc} {percentage:3.0f}% |{bar}| {elapsed}",
+        disable=not (progress and questions),
+    )
+    pool = ThreadPoolExecutor(4)
+    try:
+        jobs = {pool.submit(_ask, *question): question for question in questions}
+        for job in as_completed(jobs):
+            provider, asked, *_ = jobs[job]
             try:
-                found, problem = answer.result()
+                found, wrong = job.result()
             except Exception as error:  # Whatever goes wrong at one agency, go on with the others.
-                found, problem = {}, f"did not answer ({type(error).__name__}: {error})"
-            if problem:
-                return {}, problem
+                message = f"{provider} did not answer ({type(error).__name__}: {error})."
+                found, wrong = {}, {f"{provider}:{station}": message for station in asked}
+            problems.update(wrong)
             for name, flow in found.items():
                 parts.setdefault(name, []).append(flow)
-    return {name: pd.concat(flows).sort_index() for name, flows in parts.items()}, None
+            bar.update(len(asked))
+    finally:
+        bar.close()
+        pool.shutdown(wait=False, cancel_futures=True)
+    joined = {name: pd.concat(flows).sort_index() for name, flows in parts.items()}
+    return {name: flow[~flow.index.duplicated()] for name, flow in joined.items()}, problems
 
 
-def _dates(names: list[str]) -> dict:
-    """When the gauges were open, by station. Often unknown."""
-    table = gauges().reindex(names)
-    return dict(zip([n.partition(":")[2] for n in names], zip(table.opened, table.closed)))
+def _dates(provider: str, stations: list[str]) -> dict:
+    """When some gauges were opened and closed, by station. Often unknown."""
+    table = gauges().reindex([f"{provider}:{station}" for station in stations])
+    return dict(zip(stations, zip(table.opened, table.closed)))
 
 
 def _questions(provider: str, stations: list[str], start, end, dates: dict) -> list[tuple]:
@@ -129,33 +147,45 @@ def _questions(provider: str, stations: list[str], start, end, dates: dict) -> l
     return questions
 
 
-def _ask(provider: str, stations: list[str], start, end) -> tuple[dict, str | None]:
-    """Ask an agency one question. Gives the flow by gauge, and what went wrong."""
+def _ask(provider: str, stations: list[str], start, end) -> tuple[dict, dict]:
+    """Ask an agency one question. Gives the flow by gauge, and by gauge what went wrong."""
     rr = _rivretrieve()
+
+    def everywhere(message: str) -> dict[str, str]:
+        return {f"{provider}:{station}": message for station in stations}
+
     access = dict(rr.providers().select("provider_id", "access").rows())
     if access.get(provider, "open").startswith("missing"):
         keys = access[provider].removeprefix("missing ")
-        return {}, f"wants a free key ({keys}), see the guide of RivRetrieve"
+        message = f"{provider} wants a free key ({keys}). RivRetrieve's guide says how to get it."
+        return {}, everywhere(message)
     series = _series(rr, provider, stations)
     if series.empty:
-        return {}, None
-    chosen = rr.pick(
-        rr.find(provider=provider, on_issue="ignore"),
-        series_id=series.series_id.tolist(),
-        on_issue="ignore",
-    )
-    period = {"start": f"{start:%Y-%m-%d}", "end": f"{end:%Y-%m-%d}"}
+        return {}, {}
+    kind = {"quantity": "discharge", "frequency": "P1D"}
+    if (series.statistic == "mean").all():
+        kind["statistic"] = "mean"
+    # Not by the ids of the series: in Australia and Catalonia they are not those of the list.
+    found = rr.find(provider=provider, **kind, on_issue="ignore")
+    chosen = rr.pick(found, station=series.station_id.unique().tolist(), on_issue="ignore")
+    # A day begins at midnight at the gauge, which can be the evening before in the answer.
+    period = {"start": f"{start - pd.Timedelta(days=1):%Y-%m-%d}", "end": f"{end:%Y-%m-%d}"}
     result = rr.fetch(chosen, **period, on_issue="ignore")
-    table = result.to_polars()
-    if table.height:
-        return _by_gauge(provider, table), None
+    problems = {}
     for issue in result.issues:
         if issue.code == "bulk.store_missing":
             load = f'rivretrieve.download("{provider}")'
-            return {}, f"gives all its flows as one large file. Load it once with {load}"
-        if issue.code in ("source.unsupported_structure", "source.acquisition_incomplete"):
-            return {}, f"gave an answer that RivRetrieve can't read ({issue.message})"
-    return {}, None
+            message = f"{provider} gives all its flows as one large file. Load it once with {load}."
+            return {}, everywhere(message)
+        if issue.severity == "error":
+            message = f"{provider} did not give all of it ({issue.message.rstrip('.')})."
+            station = (issue.details or {}).get("station_id")
+            problems |= {f"{provider}:{station}": message} if station else everywhere(message)
+    wanted = set(zip(series.station_id, series.product_id))
+    table = result.to_polars()
+    if series.attrs["made_up"]:
+        table = table.filter(~table["series_id"].is_in(series.attrs["made_up"]))
+    return _by_gauge(provider, table, wanted), problems
 
 
 def _series(rr, provider: str, stations: list[str]) -> pd.DataFrame:
@@ -165,19 +195,22 @@ def _series(rr, provider: str, stations: list[str]) -> pd.DataFrame:
     table = rr.series(rr.pick(found, station=stations, on_issue="ignore")).select(columns)
     table = pd.DataFrame(table.to_dict(as_series=False), columns=columns)
     made_up = table.description.astype(str).str.contains("regression", case=False)
-    table = table[~made_up & ~table.product_id.isin(_NOT_MEASURED + _TWICE)]
-    average = table.statistic == "mean"
+    good = table[~made_up & ~table.product_id.isin(_NOT_MEASURED + _TWICE)]
+    average = good.statistic == "mean"
     # Some agencies don't say whether it is the average. Take it if there is nothing better.
-    unknown = table.statistic.isna() & ~table.station_id.isin(table.station_id[average])
-    return table[average | unknown].reset_index(drop=True)
+    unknown = good.statistic.isna() & ~good.station_id.isin(good.station_id[average])
+    good = good[average | unknown].reset_index(drop=True)
+    good.attrs["made_up"] = table.series_id[made_up].tolist()
+    return good
 
 
-def _by_gauge(provider: str, table) -> dict[str, pd.Series]:
+def _by_gauge(provider: str, table, wanted: set[tuple[str, str]]) -> dict[str, pd.Series]:
     """One flow per gauge from the long table that RivRetrieve gives."""
     table = table.filter((table["unit"] == "m3/s") & table["value"].is_not_null())
     frame = pd.DataFrame(
         {
             "station": table["station_id"].to_list(),
+            "product": table["product_id"].to_list(),
             "series": table["series_id"].to_list(),
             # Times are in UTC. Midnight in Switzerland is 23:00 of the day before.
             "date": pd.DatetimeIndex(table["time"].to_numpy()).round("D"),
@@ -185,10 +218,12 @@ def _by_gauge(provider: str, table) -> dict[str, pd.Series]:
         }
     )
     result = {}
-    for station, rows in frame.groupby("station"):
+    for (station, product), rows in frame.groupby(["station", "product"]):
+        name = f"{provider}:{station}"
         longest = rows.series.value_counts().index[0]
         rows = rows[rows.series == longest].drop_duplicates("date", keep="last")
-        result[f"{provider}:{station}"] = rows.set_index("date").value.sort_index()
+        if (station, product) in wanted and len(rows) > len(result.get(name, ())):
+            result[name] = rows.set_index("date").value.sort_index()
     return result
 
 

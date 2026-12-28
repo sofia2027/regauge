@@ -46,8 +46,12 @@ def test_only_flows_that_were_measured(rivretrieve):
     # This gauge also has a flow as it would be without the use of water. Nobody measured that.
     series = loading._series(rivretrieve, "uk_nrfa", ["39001"])
     assert list(series.product_id) == ["gdf"]
+    # Four flows a day: the lowest, the highest, and two averages.
     series = loading._series(rivretrieve, "au_bom", ["410730"])
     assert list(series.product_id) == ["discharge_daily_mean_24hr"]
+
+
+def test_no_flows_that_somebody_calculated(rivretrieve):
     every = rivretrieve.series(rivretrieve.find(provider="usgs_nwis", on_issue="ignore"))
     made_up = every.filter(every["description"].str.contains("Regression").fill_null(False))
     stations = made_up["station_id"].unique().to_list()[:20]
@@ -96,7 +100,7 @@ def test_years_in_which_a_gauge_was_not_open_are_not_asked_for():
 
 
 def answer(polars, rows):
-    names = ["station_id", "series_id", "time", "value", "unit"]
+    names = ["station_id", "product_id", "series_id", "time", "value", "unit"]
     return polars.DataFrame(rows, schema=names, orient="row")
 
 
@@ -104,25 +108,27 @@ def test_the_day_is_the_one_at_the_gauge():
     polars = pytest.importorskip("polars")
     rows = [
         # Midnight in Switzerland, in Argentina, and nine in the morning in England.
-        ("swiss", "x", dt.datetime(2019, 12, 31, 23), 1.0, "m3/s"),
-        ("swiss", "x", dt.datetime(2020, 6, 30, 22), 2.0, "m3/s"),
-        ("argentine", "x", dt.datetime(2020, 1, 1, 3), 3.0, "m3/s"),
-        ("english", "x", dt.datetime(2020, 1, 1, 9), 4.0, "m3/s"),
+        ("swiss", "mean", "x", dt.datetime(2019, 12, 31, 23), 1.0, "m3/s"),
+        ("swiss", "mean", "x", dt.datetime(2020, 6, 30, 22), 2.0, "m3/s"),
+        ("argentine", "mean", "x", dt.datetime(2020, 1, 1, 3), 3.0, "m3/s"),
+        ("english", "mean", "x", dt.datetime(2020, 1, 1, 9), 4.0, "m3/s"),
     ]
-    flows = loading._by_gauge("some", answer(polars, rows))
+    wanted = {("swiss", "mean"), ("argentine", "mean"), ("english", "mean")}
+    flows = loading._by_gauge("some", answer(polars, rows), wanted)
     assert flows["some:swiss"].index.tolist() == [day("2020-01-01"), day("2020-07-01")]
     assert flows["some:argentine"].index.tolist() == [day("2020-01-01")]
     assert flows["some:english"].index.tolist() == [day("2020-01-01")]
 
 
-def test_the_longest_of_several_flows_is_taken():
+def test_only_what_was_wanted_and_the_longest_of_it():
     polars = pytest.importorskip("polars")
     days = [dt.datetime(2020, 1, 1) + dt.timedelta(days=i) for i in range(5)]
-    rows = [("a", "short", day, 1.0, "m3/s") for day in days[:2]]
-    rows += [("a", "long", day, 2.0, "m3/s") for day in days[1:]]
-    rows += [("a", "empty", day, None, "m3/s") for day in days]
-    rows += [("b", "feet", day, 9.0, "ft3/s") for day in days]
-    flows = loading._by_gauge("some", answer(polars, rows))
+    rows = [("a", "mean", "short", day, 1.0, "m3/s") for day in days[:2]]
+    rows += [("a", "mean", "long", day, 2.0, "m3/s") for day in days[1:]]
+    rows += [("a", "mean", "empty", day, None, "m3/s") for day in days]
+    rows += [("a", "highest", "max", day, 7.0, "m3/s") for day in days]
+    rows += [("b", "mean", "feet", day, 9.0, "ft3/s") for day in days]
+    flows = loading._by_gauge("some", answer(polars, rows), {("a", "mean"), ("b", "mean")})
     assert list(flows) == ["some:a"]
     assert flows["some:a"].tolist() == [2.0] * 4
 
@@ -138,25 +144,24 @@ class Agency:
 
     def __call__(self, provider, stations, start, end):
         self.asked.append((provider, tuple(stations), start, end))
+        names = [f"{provider}:{station}" for station in stations]
         if provider == "broken":
             raise OSError("the line is dead")
         if provider == "large":
-            return {}, "comes as one large file"
-        found = {
-            name: self.flows[name][start:end]
-            for name in (f"{provider}:{station}" for station in stations)
-            if name in self.flows
-        }
-        return found, None
+            return {}, dict.fromkeys(names, "large gives all its flows as one large file.")
+        found = {name: self.flows[name][start:end] for name in names if name in self.flows}
+        half = {name: "This is only a part." for name in names if name.endswith("half")}
+        return found, half
 
 
 @pytest.fixture
 def agency(monkeypatch):
     days = pd.date_range("2000-01-01", "2009-12-31")
-    agency = Agency({name: pd.Series(1.0, days) for name in ("one:a", "one:b", "two:c")})
+    names = ("one:a", "one:b", "one:half", "two:c")
+    agency = Agency({name: pd.Series(1.0, days) for name in names})
     monkeypatch.setattr(loading, "_ask", agency)
     monkeypatch.setattr(loading, "_memory", {})
-    monkeypatch.setattr(loading, "_dates", lambda names: {})
+    monkeypatch.setattr(loading, "_dates", lambda provider, stations: {})
     return agency
 
 
@@ -186,41 +191,55 @@ def test_an_agency_that_does_not_answer_does_not_stop_the_others(agency):
     names = ["broken:x", "large:y", "one:a"]
     flows, problems = loading.flows(names, day("2005-01-01"), day("2005-12-31"), progress=False)
     assert list(flows) == ["one:a"]
-    assert "the line is dead" in problems["broken"]
-    assert "one large file" in problems["large"]
+    assert set(problems) == {"broken:x", "large:y"}
+    assert "the line is dead" in problems["broken:x"]
+    assert "one large file" in problems["large:y"]
     # Next time it may answer.
     loading.flows(["broken:x"], day("2005-01-01"), day("2005-12-31"), progress=False)
     assert agency.asked[-1][0] == "broken"
 
 
+def test_a_part_of_a_flow_is_not_taken_for_all_of_it(agency):
+    names = ["one:half", "one:a"]
+    flows, problems = loading.flows(names, day("2005-01-01"), day("2005-12-31"), progress=False)
+    assert problems == {"one:half": "This is only a part."}
+    assert list(flows) == names
+    loading.flows(names, day("2005-01-01"), day("2005-12-31"), progress=False)
+    assert agency.asked[-1][1] == ("half",)
+
+
 def test_an_agency_that_wants_a_key(rivretrieve, monkeypatch):
     monkeypatch.delenv("NVE_API_KEY", raising=False)
     monkeypatch.chdir("/")
-    flows, problem = loading._ask("no_nve", ["12.70.0"], day("2020-01-01"), day("2020-01-31"))
+    flows, problems = loading._ask("no_nve", ["12.70.0"], day("2020-01-01"), day("2020-01-31"))
     assert flows == {}
-    assert "NVE_API_KEY" in problem
+    assert "NVE_API_KEY" in problems["no_nve:12.70.0"]
 
 
 def test_an_agency_with_one_large_file(rivretrieve, monkeypatch, tmp_path):
     monkeypatch.setenv("RIVRETRIEVE_CACHE_DIR", str(tmp_path))
-    flows, problem = loading._ask("ca_eccc", ["05OE001"], day("2020-01-01"), day("2020-01-31"))
+    flows, problems = loading._ask("ca_eccc", ["05OE001"], day("2020-01-01"), day("2020-01-31"))
     assert flows == {}
-    assert 'rivretrieve.download("ca_eccc")' in problem
+    assert 'rivretrieve.download("ca_eccc")' in problems["ca_eccc:05OE001"]
 
 
 @pytest.mark.network
-def test_the_thames(rivretrieve, monkeypatch):
+@pytest.mark.parametrize(
+    "gauge, lowest, highest",
+    [
+        ("uk_nrfa:39001", 40, 120),  # the Thames at Kingston
+        ("fr_hubeau:K418001010", 200, 500),  # the Loire at Gien
+        ("usgs_nwis:04216418", 1, 10),  # Tonawanda Creek at Attica
+        ("au_bom:410730", 0.5, 5),  # the Cotter at Gingera
+        ("ch_foen:2289", 800, 1300),  # the Rhine at Basel
+    ],
+)
+def test_real_flows(rivretrieve, monkeypatch, gauge, lowest, highest):
     monkeypatch.setattr(loading, "_memory", {})
-    names = ["uk_nrfa:39001"]
-    flows, problems = loading.flows(names, day("2019-01-01"), day("2020-12-31"), progress=False)
+    flows, problems = loading.flows([gauge], day("2008-01-01"), day("2018-12-31"), progress=False)
     assert problems == {}
-    assert flows["uk_nrfa:39001"].count() == 731
-    assert 40 < flows["uk_nrfa:39001"].mean() < 120
-
-
-@pytest.mark.network
-def test_the_loire(rivretrieve, monkeypatch):
-    monkeypatch.setattr(loading, "_memory", {})
-    names = ["fr_hubeau:K418001010"]
-    flows, _ = loading.flows(names, day("2000-01-01"), day("2012-12-31"), progress=False)
-    assert flows[names[0]].count() > 4000
+    assert flows[gauge].count() > 3650
+    assert lowest < flows[gauge].mean() < highest
+    # The first day that was asked for has to be there, also where the day begins the evening
+    # before by the clock of the answer.
+    assert flows[gauge].first_valid_index() == day("2008-01-01")
