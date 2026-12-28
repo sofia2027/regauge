@@ -264,18 +264,20 @@ def tables(paths: list[str]) -> None:
     paths = [found for path in paths for found in sorted(glob.glob(path)) or [path]]
     every = pd.concat([pd.read_csv(path) for path in paths], ignore_index=True)
     rows = every[every.tested.eq(True)].copy()
-    failed = rows[rows.closed_off.isna()]
+    empty = rows[rows.closed_off.isna()]
     rows["place"] = rows.gauge.str.partition(":")[0].map(PLACES)
-    print(f"{len(every)} tried, {len(rows)} with enough data, {len(failed)} failed")
-    for row in failed.itertuples():
-        print(f"  {row.gauge}: {row.problem}")
+    print(f"{len(every)} tried, {len(rows)} with enough data, {len(empty)} without any estimate:")
+    for row in empty.itertuples():
+        why = "no gauge can help" if pd.isna(row.problem) else row.problem
+        print(f"  {row.gauge} {row.name}: {why}")
 
     def show(title: str, columns: dict[str, str]) -> None:
         print(f"\n{title}\n\n| | gauges | {' | '.join(columns)} |")
         print("|---" * (len(columns) + 2) + "|")
         groups = [*rows.groupby("place"), ("**All**", rows)]
         for place, some in groups:
-            middle = [f"{some[name].median():.0f}%" for name in columns.values()]
+            middle = [some[name].median() for name in columns.values()]
+            middle = ["" if np.isnan(number) else f"{number:.0f}%" for number in middle]
             print(
                 f"| {place} | {some[next(iter(columns.values()))].count()} | {' | '.join(middle)} |"
             )
