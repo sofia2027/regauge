@@ -48,7 +48,7 @@ pip install regauge
 ```
 
 It needs Python 3.13, because RivRetrieve does. With 3.10 to 3.12, you can still
-[complete your own tables](#with-your-own-tables).
+[complete your own tables](https://github.com/sofia2027/regauge#with-your-own-tables).
 
 ```python
 import regauge as rg
