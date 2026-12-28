@@ -11,10 +11,12 @@ import pyhydrosheds as hs
 
 from . import loading
 
-#: This many of the nearest gauges are put on their river,
-NEAREST = 400
-#: and this many of about the same size. On a large river, the next gauge can be far away.
-SAME_SIZE = 200
+#: Which gauges to look at: so many of the nearest ones that drain at least so many km², up to
+#: so many km away. On a large river, the next gauge can be far away.
+_LOOK_AT = ((0, 400, 300), (1_000, 100, 500), (10_000, 100, 1_000), (100_000, 100, 2_000))
+#: Gauges further away from a place than this don't say much about its flow: km along the river,
+#: and km to another river.
+_TOO_FAR = 500, 100
 
 #: The first figure of a river's number on the map tells the region.
 _REGIONS = dict(
@@ -84,7 +86,7 @@ def for_gauge(gauge: str) -> tuple[pd.Series, pd.DataFrame]:
             "Name them yourself with helpers=[...]."
         )
     table = loading.gauges()
-    nearby = _nearby(table, here.latitude, here.longitude, here.drainage_area_km2)
+    nearby = _nearby(table, here.latitude, here.longitude)
     placed = gl.place(table.loc[nearby.index.union([gauge])])
     return placed.loc[gauge], _helpers(placed, gauge)
 
@@ -130,7 +132,7 @@ def for_place(lat, lon, area_km2, river) -> tuple[pd.Series, pd.DataFrame]:
         },
         index=["place:here"],
     )
-    nearby = _nearby(table, lat, lon, here.drainage_area_km2.iloc[0])
+    nearby = _nearby(table, lat, lon)
     placed = gl.place(pd.concat([here, nearby[here.columns.union(nearby.columns, sort=False)]]))
     place = placed.loc["place:here"]
     if place.sure == "none":
@@ -141,20 +143,21 @@ def for_place(lat, lon, area_km2, river) -> tuple[pd.Series, pd.DataFrame]:
     # Where the map knows no flow, as in a desert, the land has to do.
     land = place.drains_km2 / helpers.drains_km2.to_numpy()
     helpers["larger"] = np.where(np.isfinite(larger) & (larger > 0), larger, land)
-    return place, helpers[helpers.larger > 0].reset_index(drop=True)
+    near = helpers.km <= np.where(helpers["where"] == "close by", _TOO_FAR[1], _TOO_FAR[0])
+    return place, helpers[near & (helpers.larger > 0)].reset_index(drop=True)
 
 
-def _nearby(table: pd.DataFrame, lat: float, lon: float, area: float) -> pd.DataFrame:
-    """The nearest gauges, and the nearest ones of about the same size."""
+def _nearby(table: pd.DataFrame, lat: float, lon: float) -> pd.DataFrame:
+    """The gauges that may be on the same river, or close by."""
     known = table.drainage_area_km2 > 0
     nearly_all = known.groupby(table.provider_id).transform("mean") > _NEARLY_ALL
     table = table[known | ~nearly_all]
     km = pd.Series(_km(table.latitude, table.longitude, lat, lon), table.index).dropna()
-    close = km.nsmallest(NEAREST).index
-    if area > 0:
-        alike = table.drainage_area_km2.between(area / 4, area * 4)
-        close = close.union(km[alike.reindex(km.index)].nsmallest(SAME_SIZE).index)
-    return table.loc[close]
+    land = table.drainage_area_km2.reindex(km.index).fillna(0)
+    found = pd.Index([])
+    for least, most, limit in _LOOK_AT:
+        found = found.union(km[(land >= least) & (km <= limit)].nsmallest(most).index)
+    return table.loc[found]
 
 
 def _helpers(placed: pd.DataFrame, here: str) -> pd.DataFrame:

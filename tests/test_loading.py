@@ -73,16 +73,12 @@ def test_one_question_for_all_gauges_of_an_agency():
     assert asked == [(["a", "b"], day("1950-01-01"), day("2020-12-31"))]
 
 
-def test_france_is_asked_for_one_gauge_and_five_years_at_a_time():
+def test_france_is_asked_for_fifty_years_at_a_time():
     dates = {"a": (pd.NaT, pd.NaT), "b": (pd.NaT, pd.NaT)}
-    asked = loading._questions("fr_hubeau", ["a", "b"], day("2009-06-01"), day("2020-12-31"), dates)
+    asked = loading._questions("fr_hubeau", ["a", "b"], day("1950-06-01"), day("2020-12-31"), dates)
     assert asked == [
-        (["a"], day("2009-06-01"), day("2014-05-31")),
-        (["a"], day("2014-06-01"), day("2019-05-31")),
-        (["a"], day("2019-06-01"), day("2020-12-31")),
-        (["b"], day("2009-06-01"), day("2014-05-31")),
-        (["b"], day("2014-06-01"), day("2019-05-31")),
-        (["b"], day("2019-06-01"), day("2020-12-31")),
+        (["a", "b"], day("1950-06-01"), day("2000-05-31")),
+        (["a", "b"], day("2000-06-01"), day("2020-12-31")),
     ]
 
 
@@ -94,6 +90,7 @@ def test_years_in_which_a_gauge_was_not_open_are_not_asked_for():
     asked = loading._questions("fr_hubeau", ["a", "b"], day("1990-01-01"), day("2020-12-31"), dates)
     # A year more at both ends, in case the list is not exact.
     assert asked == [(["a"], day("2000-07-01"), day("2005-03-01"))]
+    assert loading._questions("fr_hubeau", ["b"], day("1990-01-01"), day("2020-12-31"), dates) == []
 
 
 # --- what comes back ---

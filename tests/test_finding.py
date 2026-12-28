@@ -127,6 +127,26 @@ def test_a_place_that_is_not_on_earth(lat, lon):
         finding.for_place(lat, lon, None, None)
 
 
+def test_on_a_large_river_the_next_gauge_can_be_far_away():
+    table = world.gauges().iloc[:4].assign(latitude=0.0)
+    table["longitude"] = [100 * world.KM, 200 * world.KM, 900 * world.KM, 900 * world.KM]
+    table["drainage_area_km2"] = [50.0, 50.0, 50.0, 50_000.0]
+    near = finding._nearby(table, 0.0, 0.0)
+    assert sorted(near.longitude / world.KM) == pytest.approx([100, 200, 900])
+    assert near.drainage_area_km2.max() == 50_000
+
+
+def test_a_gauge_far_from_a_place_is_no_help(monkeypatch):
+    far = world.gauges()
+    far.loc["one:close", "latitude"] = 120 * world.KM
+    monkeypatch.setattr(loading, "gauges", lambda: far)
+    _, helpers = finding.for_place(0.0, 20 * world.KM, None, None)
+    assert "one:close" not in set(helpers.gauge)
+    # A gauge with a record can find out by itself whether somebody far away is a help.
+    _, helpers = finding.for_gauge("one:here")
+    assert "one:close" in set(helpers.gauge)
+
+
 def test_a_place_right_at_a_gauge():
     _, helpers = finding.for_place(0.0, 10.2 * world.KM, None, None)
     helpers = helpers.set_index("gauge")
@@ -143,7 +163,6 @@ def test_a_gauge_whose_agency_leaves_out_its_land(monkeypatch):
     more["station_id"] = more.index.str.partition(":").get_level_values(2)
     table = pd.concat([odd, more]).rename_axis("gauge")
     monkeypatch.setattr(loading, "gauges", lambda: table)
-    monkeypatch.setattr(finding, "NEAREST", 8)
     _, helpers = finding.for_gauge("one:here")
     assert "one:dry" not in set(helpers.gauge)
     here, _ = finding.for_gauge("one:dry")

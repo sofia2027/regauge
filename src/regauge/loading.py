@@ -18,9 +18,10 @@ from . import tables
 _NOT_MEASURED = ("ndf", "discharge_natural_daily_mean", "discharge_canal_daily_mean")
 #: The same flow again, for days that begin at nine in the morning.
 _TWICE = ("discharge_daily_mean_09hr",)
-#: Hub'Eau answers in pages, and RivRetrieve 0.3.2 only gets the first one. A page has room for
-#: one gauge and five years.
-_YEARS_PER_PAGE = {"fr_hubeau": 5}
+#: Hub'Eau answers in pages, and RivRetrieve 0.3.2 only gets the first one. The largest page that
+#: Hub'Eau allows has room for fifty years of one gauge.
+_YEARS_AT_ONCE = {"fr_hubeau": 50}
+_ROWS_PER_PAGE = {"fr_hubeau": 20_000}
 #: These agencies answer for a year or five at a time. Asking since 1800 would take minutes.
 FIRST_YEAR = {"cz_chmi": 1900, "de_bayern": 1900}
 #: These lists say when a gauge was opened and closed.
@@ -133,19 +134,27 @@ def _dates(provider: str, stations: list[str]) -> dict:
 
 def _questions(provider: str, stations: list[str], start, end, dates: dict) -> list[tuple]:
     """The gauges and periods to ask an agency for."""
-    years = _YEARS_PER_PAGE.get(provider)
+    years = _YEARS_AT_ONCE.get(provider)
     if years is None:
         return [(stations, start, end)]
-    questions = []
+    spare, periods = pd.DateOffset(years=1), {}
     for station in stations:
         opened, closed = dates.get(station, (pd.NaT, pd.NaT))
-        spare = pd.DateOffset(years=1)
         first = start if pd.isna(opened) else max(start, opened - spare)
         last = end if pd.isna(closed) else min(end, closed + spare)
-        while first <= last:
-            until = min(first + pd.DateOffset(years=years) - pd.Timedelta(days=1), last)
-            questions.append(([station], first, until))
-            first = until + pd.Timedelta(days=1)
+        if first <= last:
+            periods[station] = first, last
+    if not periods:
+        return []
+    first, last = (
+        min(first for first, _ in periods.values()),
+        max(end for _, end in periods.values()),
+    )
+    questions = []
+    while first <= last:
+        until = min(first + pd.DateOffset(years=years) - pd.Timedelta(days=1), last)
+        questions.append((list(periods), first, until))
+        first = until + pd.Timedelta(days=1)
     return questions
 
 
@@ -172,7 +181,8 @@ def _ask(provider: str, stations: list[str], start, end) -> tuple[dict, dict]:
     chosen = rr.pick(found, station=series.station_id.unique().tolist(), on_issue="ignore")
     # A day begins at midnight at the gauge, which can be the evening before in the answer.
     period = {"start": f"{start - pd.Timedelta(days=1):%Y-%m-%d}", "end": f"{end:%Y-%m-%d}"}
-    result = rr.fetch(chosen, **period, on_issue="ignore")
+    policy = rr.RequestPolicy(page_size=_ROWS_PER_PAGE.get(provider))
+    result = rr.fetch(chosen, **period, on_issue="ignore", policy=policy)
     problems = {}
     for issue in result.issues:
         if issue.code == "bulk.store_missing":
