@@ -161,6 +161,46 @@ def test_only_what_was_wanted_and_the_longest_of_it():
     assert flows["some:a"].tolist() == [2.0] * 4
 
 
+def test_an_answer_without_anything_that_was_wanted():
+    polars = pytest.importorskip("polars")
+    day = dt.datetime(2020, 1, 1)
+    highest, empty = (
+        [("a", "highest", "x", day, 1.0, "m3/s")],
+        [("a", "mean", "x", day, None, "m3/s")],
+    )
+    assert loading._by_gauge("some", answer(polars, highest), {("a", "mean")}) == {}
+    assert loading._by_gauge("some", answer(polars, empty), {("a", "mean")}) == {}
+
+
+def test_a_record_that_is_published_in_pieces():
+    polars = pytest.importorskip("polars")
+    days = [dt.datetime(2020, 1, 1) + dt.timedelta(days=i) for i in range(20)]
+    rows = [("a", "mean", "long", day, float(i), "m3/s") for i, day in enumerate(days[:12])]
+    # The new instrument says the same, but for one day.
+    new = [(i, day, 9.9 if i == 8 else float(i)) for i, day in enumerate(days) if 7 <= i < 17]
+    rows += [("a", "mean", "new", day, flow, "m3/s") for i, day, flow in new]
+    rows += [("a", "mean", "after a break", day, 5.0, "m3/s") for day in days[18:]]
+    canal = [(day, 1.1 * i) for i, day in enumerate(days) if 9 <= i < 18]
+    rows += [("a", "mean", "with a canal", day, flow, "m3/s") for day, flow in canal]
+    rows += [("dry", "mean", "one", day, 0.0, "m3/s") for day in days[:9]]
+    rows += [("dry", "mean", "two", day, 0.0, "m3/s") for day in days[5:]]
+    flows = loading._by_gauge("some", answer(polars, rows), {("a", "mean"), ("dry", "mean")})
+    assert flows["some:a"].index.is_monotonic_increasing
+    assert flows["some:a"].tolist() == [*map(float, range(17)), 5.0, 5.0]
+    assert len(flows["some:dry"]) == 20
+
+
+def test_values_that_nobody_checked_only_fill_the_gaps():
+    # Brazil publishes both, and the checked values end some years ago.
+    polars = pytest.importorskip("polars")
+    raw, checked = "discharge_daily_mean_bruto", "discharge_daily_mean_consistido"
+    days = [dt.datetime(2020, 1, 1) + dt.timedelta(days=i) for i in range(9)]
+    rows = [("a", raw, "raw", day, 99.0 if i == 2 else 3.0, "m3/s") for i, day in enumerate(days)]
+    rows += [("a", checked, "checked", day, 3.0, "m3/s") for day in days[:5]]
+    flows = loading._by_gauge("some", answer(polars, rows), {("a", raw), ("a", checked)})
+    assert flows["some:a"].tolist() == [3.0] * 9
+
+
 # --- loading ---
 
 

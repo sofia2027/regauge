@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import cache
+from operator import itemgetter
 
 import numpy as np
 import pandas as pd
@@ -20,6 +21,10 @@ _NOT_MEASURED = ("ndf", "discharge_natural_daily_mean", "discharge_canal_daily_m
 _TWICE = ("discharge_daily_mean_09hr",)
 #: Not the average of the day, but its lowest and highest flow.
 _NOT_AVERAGE = ("minimum", "maximum")
+#: Values that nobody has checked yet. They only count on days without a checked one.
+_NOT_CHECKED = ("discharge_daily_mean_bruto", "discharge_daily_mean_realtime")
+#: Two pieces of a record are the same water if they differ less than this on most days.
+_SAME = 0.05
 #: How many years to ask for in one question. Hub'Eau answers in pages, and RivRetrieve 0.3.2 only
 #: gets the first one. The largest page that Hub'Eau allows has room for fifty years of one gauge.
 #: The others take so long that the bar should move in between.
@@ -302,14 +307,33 @@ def _by_gauge(provider: str, table, wanted: set[tuple[str, str]]) -> dict[str, p
             "value": np.asarray(table["value"].to_numpy(), dtype=float),
         }
     )
+    pairs = pd.Series(zip(frame.station, frame["product"]), frame.index, dtype=object)
+    frame = frame[pairs.isin(wanted)]
+    pieces: dict[str, list] = {}
+    for (station, product, _), rows in frame.groupby(["station", "product", "series"]):
+        piece = rows.drop_duplicates("date", keep="last").set_index("date").value.sort_index()
+        pieces.setdefault(station, []).append((product in _NOT_CHECKED, -len(piece), piece))
     result = {}
-    for (station, product), rows in frame.groupby(["station", "product"]):
-        name = f"{provider}:{station}"
-        longest = rows.series.value_counts().index[0]
-        rows = rows[rows.series == longest].drop_duplicates("date", keep="last")
-        if (station, product) in wanted and len(rows) > len(result.get(name, ())):
-            result[name] = rows.set_index("date").value.sort_index()
+    for station, found in pieces.items():
+        # Checked values come first, and then the longest piece.
+        in_order = sorted(found, key=itemgetter(0, 1))
+        result[f"{provider}:{station}"] = _put_together([piece for *_, piece in in_order])
     return result
+
+
+def _put_together(pieces: list[pd.Series]) -> pd.Series:
+    """One record from the pieces in which an agency publishes it, the best piece first.
+
+    There may be one for each instrument that the gauge has had. But a piece that says something
+    else on the days that it shares with the others is other water: with a canal added, perhaps.
+    """
+    flow = pieces[0]
+    for piece in pieces[1:]:
+        both = flow.index.intersection(piece.index)
+        same = (piece[both] - flow[both]).abs() <= _SAME * flow[both].abs()
+        if len(both) == 0 or same.mean() > 0.5:
+            flow = pd.concat([flow, piece[piece.index.difference(both)]]).sort_index()
+    return flow
 
 
 def _rivretrieve():

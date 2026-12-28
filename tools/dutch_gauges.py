@@ -1,8 +1,9 @@
 """Which places in the Netherlands have a daily flow?
 
-RivRetrieve lists 689 of them, but most only measure the water level. This asks for twenty years
-at every place, one request per second, which takes about half an hour, and writes the places
-that have a daily flow to a file. Copy them to _DUTCH in src/regauge/loading.py.
+RivRetrieve lists 689 of them, but most only measure the water level. This asks every place for
+its flow since 1900, one request per second, which takes about an hour, and writes the places that
+have a daily flow and the number of days to a file. Copy those with a hundred days or more to
+_DUTCH in src/regauge/loading.py.
 
     python tools/dutch_gauges.py dutch.txt
 """
@@ -11,7 +12,11 @@ import sys
 
 import rivretrieve as rr
 
-PERIODS = (("2015-01-01", "2024-12-28"), ("2005-01-01", "2014-12-29"))
+PERIODS = (
+    ("2015-01-01", "2024-12-28"),
+    ("2005-01-01", "2014-12-29"),
+    ("1900-01-01", "2004-12-31"),
+)
 
 
 def main(path: str) -> None:

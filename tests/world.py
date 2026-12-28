@@ -39,14 +39,14 @@ _GAUGES = {
 #: Piece, km to the mouth, land, first and last number of what is on no river.
 _NOWHERE = None, np.nan, np.nan, np.nan, np.nan
 
-#: The river map. Piece: from and to (km east and north), land and average flow in m³/s.
+#: The river map. Piece: from and to (km east and north), next piece, land and average flow.
 _PIECES = {
-    101: ((20, 0), (0, 0), 10_000, 20),
-    102: ((50, 0), (20, 0), 8_000, 16),
-    103: ((20, 25), (20, 0), 2_000, 8),
-    104: ((70, 0), (50, 0), 3_000, 6),
-    107: ((45, 6), (30, 6), 7_000, 0),
-    108: ((19, 3), (0, 3), 42, 0.1),
+    101: ((20, 0), (0, 0), None, 10_000, 20),
+    102: ((50, 0), (20, 0), 101, 8_000, 16),
+    103: ((20, 25), (20, 0), 101, 2_000, 8),
+    104: ((70, 0), (50, 0), 102, 3_000, 6),
+    107: ((45, 6), (30, 6), None, 7_000, 0),
+    108: ((19, 3), (0, 3), None, 42, 0.1),
 }
 
 
@@ -91,11 +91,12 @@ def place(table):
             rows.append((101, km, asked, 0, 4, name, sure, why))
         elif asked > 0:
             why = f"no river here drains the published {asked:,.0f} km²"
-            rows.append((*_NOWHERE, name, "none", why))
+            rows.append((None, np.nan, asked, np.nan, np.nan, name, "none", why))
         elif north <= 1:
             why = f"no published area; {1000 * north:.0f} m from the river"
             sure = "high" if north <= 0.25 else "low"
-            rows.append((101, km, 9_900, 0, 4, name, sure, why))
+            place = (101, km, 9_900, 0, 4) if km <= 20 else (102, km, 7_500, 1, 3)
+            rows.append((*place, name, sure, why))
         elif abs(north - 3) <= 1:
             why = "no published area; 0 m from the river; a river 238 times larger is 3.0 km away"
             rows.append((108, km, 42, 7, 8, name, "middle", why))
@@ -109,7 +110,8 @@ def place(table):
     placed["river_id"] = (placed.river_id.astype(float) + 20_000_000).astype("Int64")
     for column in ("branch_first", "branch_last"):
         placed[column] = (placed[column].astype(float) + _TREE).astype("Int64")
-    placed["river_lat"], placed["river_lon"] = table.latitude, table.longitude
+    placed["river_lat"] = table.latitude.where(placed.river_id.notna())
+    placed["river_lon"] = table.longitude.where(placed.river_id.notna())
     return pd.concat([table, placed], axis=1)
 
 
@@ -121,7 +123,8 @@ def rivers(region, *, bbox, progress):
     return gpd.GeoDataFrame(
         {
             "HYRIV_ID": [20_000_000 + piece for piece in _PIECES],
-            "UPLAND_SKM": [float(land) for _, _, land, _ in _PIECES.values()],
+            "NEXT_DOWN": [20_000_000 + down if down else 0 for *_, down, _, _ in _PIECES.values()],
+            "UPLAND_SKM": [float(land) for *_, land, _ in _PIECES.values()],
             "DIS_AV_CMS": [float(flow) for *_, flow in _PIECES.values()],
         },
         geometry=shapely.linestrings(np.stack(lines)),

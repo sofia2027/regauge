@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import cache
 
 import gaugelink as gl
@@ -122,6 +123,9 @@ def for_place(lat, lon, area_km2, river) -> tuple[pd.Series, pd.DataFrame]:
     The ``note`` of the place tells the user if it may be on the wrong river. ``larger`` tells
     how many times more water there is at the place than at each gauge, and ``usual`` the average
     flow in m³/s that the map has for each gauge.
+
+    Below a place where the river splits, the map doesn't know how the water is divided. There,
+    only gauges on the same branch can help.
     """
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise ValueError(
@@ -143,13 +147,24 @@ def for_place(lat, lon, area_km2, river) -> tuple[pd.Series, pd.DataFrame]:
     placed = gl.place(pd.concat([here, nearby[here.columns.union(nearby.columns, sort=False)]]))
     place = placed.loc["place:here"].copy()
     pieces = _pieces(placed)
-    place["note"] = _doubt(place, _larger_river(pieces, lat, lon, place.drains_km2))
-    if place.sure == "none":
+    on_river = place.sure != "none"
+    larger = _larger_river(pieces, lat, lon, place.drains_km2 if on_river else 0)
+    place["note"] = _doubt(place, larger)
+    if not on_river:
         raise ValueError(f"The place {lat}, {lon} is not on a river of the map: {place.note}")
+    branch = _branches(placed, _splits(pieces))
+    if branch["place:here"]:
+        place["note"] = (
+            "The river splits above this place, and the map doesn't know how the water is "
+            f"divided. So only gauges on the same branch can help. {place.note}"
+        ).strip()
+    placed = placed[branch == branch["place:here"]]
     helpers = _helpers(placed, "place:here").replace({"where": {"same gauge": "same place"}})
     size = _average_flow(placed, pieces)
     helpers["usual"] = size.reindex(helpers.gauge).to_numpy()
     larger = size["place:here"] / helpers.usual
+    if branch["place:here"]:
+        helpers["usual"] = np.nan
     # Where the map knows no flow, as in a desert, the land has to do.
     land = place.drains_km2 / helpers.drains_km2.to_numpy()
     helpers["larger"] = np.where(np.isfinite(larger) & (larger > 0), larger, land)
@@ -232,6 +247,53 @@ def _pieces(placed: pd.DataFrame) -> pd.DataFrame | None:
     return pieces.drop_duplicates("HYRIV_ID").set_index("HYRIV_ID")
 
 
+@dataclass(frozen=True)
+class _Split:
+    """A place where a river splits: the piece of river, and how far along it that is. ``main``
+    and ``branch`` are the pieces after it, up to where they come together again."""
+
+    river: int
+    line: shapely.LineString
+    along: float
+    main: set[int]
+    branch: set[int]
+
+
+def _splits(pieces: pd.DataFrame) -> list[_Split]:
+    """The splits that gaugelink knows, as far as they are among these pieces of river."""
+    down = pieces.NEXT_DOWN.to_dict()
+
+    def way(piece: int) -> set[int]:
+        """A piece and all that come after it."""
+        found = set()
+        while piece in down:
+            found.add(piece)
+            piece = down[piece]
+        return found
+
+    found = []
+    for split in gl.splits().itertuples():
+        if split.river_id in down:
+            main, branch = way(down[split.river_id]), way(split.branch_id)
+            line = pieces.geometry[split.river_id]
+            along = line.project(shapely.Point(split.lon, split.lat))
+            found.append(_Split(split.river_id, line, along, main - branch, branch - main))
+    return found
+
+
+def _branches(placed: pd.DataFrame, splits: list[_Split]) -> pd.Series:
+    """The branches that each gauge is on, as a text that is the same for gauges between which
+    the river doesn't split. Empty where all the water is together."""
+    result = pd.Series("", placed.index)
+    for number, split in enumerate(splits):
+        result[placed.river_id.isin(split.main)] += f"{number} main "
+        result[placed.river_id.isin(split.branch)] += f"{number} branch "
+        for name, gauge in placed[placed.river_id.eq(split.river).fillna(False)].iterrows():
+            if split.line.project(shapely.Point(gauge.river_lon, gauge.river_lat)) > split.along:
+                result[name] += f"{number} main "
+    return result
+
+
 def _average_flow(placed: pd.DataFrame, pieces: pd.DataFrame) -> pd.Series:
     """The average flow in m³/s at every gauge, going by the river map."""
     per_km2 = pieces.DIS_AV_CMS / pieces.UPLAND_SKM
@@ -246,7 +308,11 @@ def _larger_river(pieces: pd.DataFrame | None, lat: float, lon: float, drains: f
         return ""
     in_km = np.array([np.cos(np.radians(lat)), 1]) * _KM_PER_DEGREE
     lines = shapely.transform(pieces.geometry.to_numpy(), lambda xy: (xy - [lon, lat]) * in_km)
-    near = pd.DataFrame({"land": pieces.UPLAND_SKM, "km": shapely.distance(lines, _HERE)})
+    land = pieces.UPLAND_SKM.astype(float)
+    for split in _splits(pieces):
+        # On the map, a branch is a stream of its own. But all this land drains to it as well.
+        land[land.index.isin(split.branch)] += land[split.river]
+    near = pd.DataFrame({"land": land, "km": shapely.distance(lines, _HERE)})
     near = near[near.km <= _IN_REACH]
     # A river hardly grows in so few km, so these are all pieces of the largest one.
     largest = near[near.land > 0.8 * near.land.max()]

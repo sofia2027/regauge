@@ -154,6 +154,40 @@ def test_a_place_that_may_be_on_the_wrong_river():
     assert here.note == ""
 
 
+def test_where_a_river_splits(monkeypatch):
+    # At 30 km from the mouth, a branch leaves the main river and becomes the river of "close".
+    split = {"lat": 0.0, "lon": 30 * world.KM, "river_id": 20_000_102, "branch_id": 20_000_107}
+    monkeypatch.setattr(finding.gl, "splits", lambda: pd.DataFrame([split]))
+    below, helpers = finding.for_place(0.0, 20 * world.KM, None, None)
+    assert "splits above this place" in below.note
+    # Nobody knows how the water is divided, so only gauges on the same branch can tell.
+    assert set(helpers.gauge) == {"one:below", "two:below"}
+    assert helpers.usual.isna().all()
+
+    still_whole, helpers = finding.for_place(0.0, 35 * world.KM, None, None)
+    assert still_whole.note == ""
+    assert set(helpers.gauge) == {"one:here", "two:here", "one:above", "one:side"}
+    assert helpers.usual.notna().all()
+
+
+def test_all_the_land_above_a_split_counts_for_the_branch(monkeypatch):
+    # On the map, the branch is a stream of its own that drains 7,000 km².
+    split = {"lat": 0.0, "lon": 30 * world.KM, "river_id": 20_000_102, "branch_id": 20_000_107}
+    monkeypatch.setattr(finding.gl, "splits", lambda: pd.DataFrame([split]))
+    with pytest.raises(ValueError, match="One that drains 15,000 km² is 1.5 km away"):
+        finding.for_place(4.5 * world.KM, 35 * world.KM, None, None)
+
+
+def test_where_two_branches_come_together_again(monkeypatch):
+    # The branch is the side river now. It joins the main river again at 20 km.
+    split = {"lat": 0.0, "lon": 30 * world.KM, "river_id": 20_000_102, "branch_id": 20_000_103}
+    monkeypatch.setattr(finding.gl, "splits", lambda: pd.DataFrame([split]))
+    again_whole, helpers = finding.for_place(0.0, 15 * world.KM, None, None)
+    assert again_whole.note == ""
+    assert {"one:below", "one:here", "one:above"} <= set(helpers.gauge)
+    assert "one:side" not in set(helpers.gauge)
+
+
 def test_a_place_where_nobody_measures(monkeypatch):
     far = world.gauges().assign(latitude=50.0)
     monkeypatch.setattr(loading, "gauges", lambda: far)
