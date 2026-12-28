@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 import re
-from numbers import Integral
+from numbers import Real
 
 import numpy as np
 import pandas as pd
@@ -50,11 +50,16 @@ def day(given, *, last: bool = False) -> pd.Timestamp:
     if isinstance(given, str) and given.strip().lower() == "today":
         return today()
     try:
-        if isinstance(given, (str, Integral)):
-            period = pd.Period(str(given))
+        if isinstance(given, Real):
+            # In a table with holes, the year 2020 becomes 2020.0.
+            if given != int(given):
+                raise ValueError
+            given = str(int(given))
+        if isinstance(given, str):
+            period = pd.Period(given)
             return (period.end_time if last else period.start_time).normalize()
         return pd.Timestamp(given).normalize()
-    except (TypeError, ValueError):
+    except (AttributeError, OverflowError, TypeError, ValueError):
         raise ValueError(f"Can't read {given!r} as a day. Write it like '2020-05-17'.") from None
 
 

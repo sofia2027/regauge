@@ -26,7 +26,8 @@ class Record:
     - ``real``: what the gauge measured on the days that were hidden, if you asked for a test
 
     ``helpers`` lists the gauges that were looked at: on how many ``days`` each of them helped, and
-    the ``error`` in percent that it would make alone.
+    the ``error`` in percent that it would make alone. After :func:`regauge.at` this is only a guess
+    from the distance and the size of the river, because there is nothing to test it with.
 
     ``error`` is how far off an estimated day typically is, in percent, going by tests on years
     that the estimate had not seen. ``test`` compares the hidden days with the estimates.
@@ -61,10 +62,12 @@ class Record:
         if not estimated and not missing:
             lines += ["", "No day is missing."]
         if self.test:
+            off = f"The estimates are typically {_percent(self.test['error'])} off,"
+            if np.isnan(self.test["error"]):
+                off = "The river was dry on all of them,"
             lines += [
                 "",
-                f"{self.test['days']:,} measured days were hidden as a test. The estimates are "
-                f"typically {_percent(self.test['error'])} off,",
+                f"{self.test['days']:,} measured days were hidden as a test. {off}",
                 f"and on {self.test['inside']:.0f}% of the days the real flow lies between "
                 "low and high.",
             ]

@@ -108,6 +108,23 @@ def test_which_gauges_helped(river, broken):
     assert record.helpers.error.between(0, 100).all()
 
 
+def test_a_gauge_does_not_help_itself(river, broken):
+    # It is easy to give the whole table, but the hidden days are in there as well.
+    record = rg.fill(broken, river[HELPERS].assign(here=broken), hide=2006)
+    assert record.notes == ["Without here: that is the gauge itself."]
+    assert "here" not in record.helpers.gauge.tolist()
+    without = rg.fill(broken, river[HELPERS], hide=2006)
+    pd.testing.assert_frame_equal(record.days, without.days)
+    assert record.test == without.test
+
+
+def test_a_second_record_of_the_same_gauge_helps(river, broken):
+    # Another agency went on with it.
+    record = rg.fill(broken, river[["here", "other"]], end=2009)
+    assert record.notes == []
+    assert (record.days.flow["2009"] / river.here["2009"] - 1).abs().max() < 0.05
+
+
 def test_tables_from_files(river, broken, tmp_path):
     broken.to_csv(tmp_path / "mine.csv")
     river[HELPERS].to_csv(tmp_path / "helpers.csv")

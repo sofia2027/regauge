@@ -27,11 +27,21 @@ def fill(flow, helpers, *, start=None, end=None, hide=None) -> record.Record:
     ``hide=(first, last)`` hides measured days and estimates them as well, so that you can see
     how good the estimates are.
     """
-    asked = ask(tables.flow(flow), start, end, hide)
-    helpers = tables.flows(helpers)
+    flow, helpers = tables.flow(flow), tables.flows(helpers)
+    asked = ask(flow, start, end, hide)
+    # Easily given along with the others, and it would know the hidden days.
+    itself = [name for name in helpers if _the_same(flow, helpers[name])]
+    helpers = helpers.drop(columns=itself)
     estimate = asked.rebuild(helpers)
     about = pd.DataFrame({"gauge": helpers.columns}, index=helpers.columns)
-    return asked.answer(estimate, about)
+    notes = [f"Without {name}: that is the gauge itself." for name in itself]
+    return asked.answer(estimate, about, notes=notes)
+
+
+def _the_same(flow: pd.Series, helper: pd.Series) -> bool:
+    """Whether a helper has the numbers of the gauge, and none for the days that it missed."""
+    days = helper.dropna().index
+    return len(days) > 0 and np.array_equal(flow.reindex(days), helper[days])
 
 
 @dataclass(frozen=True)

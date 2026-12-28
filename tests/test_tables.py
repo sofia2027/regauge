@@ -148,6 +148,18 @@ def test_today_means_the_last_day_that_is_over():
     assert tables.day("today") == pd.Timestamp.today().normalize() - pd.Timedelta(days=1)
 
 
+def test_a_year_from_a_table_with_holes():
+    # There, 2020 becomes 2020.0. As a time, pandas takes that for 1970.
+    assert tables.day(2020.0) == pd.Timestamp("2020-01-01")
+    assert tables.day(np.float64(2020), last=True) == pd.Timestamp("2020-12-31")
+
+
+@pytest.mark.parametrize("given", [2020.5, np.nan, np.inf])
+def test_a_number_that_is_no_year(given):
+    with pytest.raises(ValueError, match="Can't read"):
+        tables.day(given)
+
+
 def test_a_day_that_does_not_exist():
     with pytest.raises(ValueError, match="'31 February'"):
         tables.day("31 February")

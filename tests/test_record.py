@@ -39,6 +39,13 @@ def test_the_text_of_a_test(record):
     assert f"{record.test['error']:.0f}%" in text
 
 
+def test_the_text_of_a_test_without_any_water(river, broken):
+    broken["2006"] = 0.0
+    text = str(rg.fill(broken, river[HELPERS], hide=2006))
+    assert "365 measured days were hidden as a test. The river was dry on all of them," in text
+    assert "nan" not in text
+
+
 def test_the_text_when_a_helper_measures_the_same_water(river, broken):
     text = str(rg.fill(broken, river[["here"]]))
     assert "20 days estimated, typically less than 1% off" in text
