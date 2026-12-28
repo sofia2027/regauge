@@ -36,7 +36,8 @@ def flows(table) -> pd.DataFrame:
 
 
 def today() -> pd.Timestamp:
-    return pd.Timestamp.today().normalize()
+    """The last day that is over. The average flow of a day is not known before midnight."""
+    return pd.Timestamp.today().normalize() - pd.Timedelta(days=1)
 
 
 def check_order(first: pd.Timestamp, last: pd.Timestamp) -> None:

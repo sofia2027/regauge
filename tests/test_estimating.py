@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from regauge import estimating
 from regauge.estimating import borrow, rebuild
 
 from conftest import make_river
@@ -135,6 +136,18 @@ def test_far_from_the_measured_years_it_is_less_sure():
     days = rebuild(river.here, river[HELPERS], hidden).days
     assert days.error["2029-06-01"] > 1.2 * days.error["2008-06-01"]
     assert days.error["2029-06-01"] < 1.5 * days.error["2008-06-01"]
+
+
+def test_a_short_record_is_less_sure(river, monkeypatch):
+    # Two years don't show everything that a river can do, so the tests on them look too good.
+    def error(first):
+        part = river[first:]
+        return rebuild(part.here, part[HELPERS], part.index >= "2010-01-01").days.error.median()
+
+    two_years, ten_years = error("2008"), error("2000")
+    monkeypatch.setattr(estimating, "SHORT", 0)
+    assert two_years / error("2008") == pytest.approx(1.22, abs=0.01)
+    assert ten_years / error("2000") == pytest.approx(1.01, abs=0.01)
 
 
 def test_two_years_in_common_are_needed(river):

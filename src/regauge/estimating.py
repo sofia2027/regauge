@@ -24,8 +24,9 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-#: It takes this many days on which both gauges measured to learn how they belong together.
-LEAST_DAYS = 730
+#: It takes this many days on which both gauges measured to learn how they belong together: two
+#: years, of which some days may be missing.
+LEAST_DAYS = 700
 #: Days that the water may take from one gauge to the other.
 DELAYS = range(-4, 5)
 #: So many helpers work together at most,
@@ -43,6 +44,9 @@ NEAR = np.array([1, 2, 3, 5, 8, 13, 21, 34])
 LEVELS = np.array([0.05, 0.15, 0.35, 0.65, 0.85, 0.95])
 #: For every year away from the measured days, the errors grow by this share.
 GROWTH = 0.013
+#: A few years don't show everything that a river can do. So the errors are larger than in the
+#: tests, by this share after one year, a quarter of it after two and a ninth after three.
+SHORT = 0.9
 
 #: For places without a record: what the helpers' disagreement says about the error.
 AGREE_AT_BEST = 0.1
@@ -139,7 +143,8 @@ class _Record:
         learn = self._common(team)
         expected = self._predict(team, learn, learn | days)
         shift, spread = _fit_to_neighbours(self.log - expected, days)
-        grown = 1 + GROWTH * _years_away(self.known)
+        years = learn.sum() / 365.25
+        grown = (1 + GROWTH * _years_away(self.known)) * (1 + SHORT / years**2)
         level = (expected + shift)[days]
         spread, grown = spread[days], grown[days]
         below, above = _range(tested, self.log - tested, level)

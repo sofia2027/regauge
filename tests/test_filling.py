@@ -123,8 +123,14 @@ def test_the_tables_that_were_given_stay_as_they_are(river, broken):
 
 
 def test_a_record_that_is_too_short_says_so(river):
-    with pytest.raises(ValueError, match="two years"):
+    with pytest.raises(ValueError, match="only 365 measured days.*two years"):
         rg.fill(river.here["2005-01-01":"2005-12-31"], river[HELPERS], end="2007")
+
+
+def test_two_years_are_enough_even_if_some_days_are_missing(river):
+    # Rhineland-Palatinate publishes the last 729 days.
+    record = rg.fill(river.here["2005-01-02":"2006-12-31"], river[HELPERS], end="2007")
+    assert record.days.flow["2007"].notna().all()
 
 
 def test_the_end_before_the_start(river, broken):

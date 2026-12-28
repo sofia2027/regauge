@@ -76,7 +76,8 @@ def ask(flow: pd.Series, start, end, hide) -> Asked:
     known = int((flow.notna().to_numpy() & ~hidden).sum())
     if wanted.any() and known < estimating.LEAST_DAYS:
         raise ValueError(
-            f"There are only {known} measured days to learn from. It takes at least two years. "
+            f"There are only {known} measured days to learn from. It takes about two years, "
+            f"{estimating.LEAST_DAYS} days. "
             "regauge.at(latitude, longitude) estimates a flow without a record."
         )
     return Asked(flow, wanted, hidden, inside)

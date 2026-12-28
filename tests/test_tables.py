@@ -143,8 +143,9 @@ def test_days_can_be_given_as_a_day_a_month_or_a_year(given, first, last):
     assert tables.day(given, last=True) == pd.Timestamp(last)
 
 
-def test_today():
-    assert tables.day("today") == pd.Timestamp.today().normalize()
+def test_today_means_the_last_day_that_is_over():
+    # The average of a day is not known before midnight.
+    assert tables.day("today") == pd.Timestamp.today().normalize() - pd.Timedelta(days=1)
 
 
 def test_a_day_that_does_not_exist():
