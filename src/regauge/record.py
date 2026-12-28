@@ -107,7 +107,8 @@ class Record:
         ax.set_ylim(bottom=0)
         ax.set_xlim(days.index[0], days.index[-1])
         ax.set_title(self.name or self.gauge)
-        ax.legend(frameon=False)
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(frameon=False)
         return ax
 
 

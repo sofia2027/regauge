@@ -1,5 +1,7 @@
 """What people see: the text, the picture and the file."""
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -105,6 +107,15 @@ def test_the_picture(record):
     first, last = ax.get_xlim()
     part = record.plot("2006-01", "2006-06").get_xlim()
     assert part[0] > first and part[1] < last
+
+
+def test_a_picture_without_anything_in_it(broken):
+    pytest.importorskip("matplotlib").use("Agg")
+    record = rg.fill(broken, broken.rename("nothing") * np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ax = record.plot("2005-03-05", "2005-03-08")
+    assert ax.get_legend() is None
 
 
 def test_a_picture_on_your_own_axes(river, broken):

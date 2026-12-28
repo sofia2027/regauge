@@ -106,11 +106,8 @@ def at(
     flows = flows.reindex(days)
     for name in about.gauge[(about["where"] == "same place") & about.gauge.isin(flows.columns)]:
         notes.append(f"{name} measures right there: see regauge.complete({name!r}).")
-    if place.sure == "low":
-        notes.append(
-            f"It is not certain that this is the right river: {place.why}. "
-            "To be sure, say area_km2=..., the land that drains to the place."
-        )
+    if place.note:
+        notes.append(place.note)
     numbers = about.set_index("gauge").loc[flows.columns]
     everything = np.ones(len(days), bool)
     estimate = estimating.borrow(flows, numbers.larger, numbers.expected, everything)

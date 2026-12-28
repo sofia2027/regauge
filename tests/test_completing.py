@@ -231,6 +231,21 @@ def test_a_place_far_from_any_river(agencies):
         rg.at(2.0, 0.5)
 
 
+def test_a_place_next_to_a_larger_river(agencies):
+    record = rg.at(3 * world.KM, 10 * world.KM, start="2003", end="2006")
+    assert "say area_km2=10000." in str(record)
+
+
+def test_a_place_where_nobody_measures(agencies, monkeypatch):
+    far = world.gauges().assign(latitude=50.0)
+    monkeypatch.setattr(loading, "gauges", lambda: far)
+    record = rg.at(0.0, 20 * world.KM, start="2003", end="2006")
+    assert agencies.asked == []
+    assert (record.days.kind == "missing").all()
+    assert "1,461 days still empty, because no gauge can help there" in str(record)
+    assert record.helpers.empty
+
+
 def test_a_place_with_the_end_before_the_start(agencies):
     with pytest.raises(ValueError, match="before the end"):
         rg.at(0.0, 20 * world.KM, start="2006", end="2005")

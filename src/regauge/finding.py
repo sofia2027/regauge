@@ -8,6 +8,7 @@ import gaugelink as gl
 import numpy as np
 import pandas as pd
 import pyhydrosheds as hs
+import shapely
 
 from . import loading
 
@@ -17,6 +18,10 @@ _LOOK_AT = ((0, 400, 300), (1_000, 100, 500), (10_000, 100, 1_000), (100_000, 10
 #: Gauges further away from a place than this don't say much about its flow: km along the river,
 #: and km to another river.
 _TOO_FAR = 500, 100
+#: A river this many km from a place may be the one that the user means.
+_IN_REACH = 5
+_KM_PER_DEGREE = 111.195
+_HERE = shapely.Point(0, 0)
 
 #: The first figure of a river's number on the map tells the region.
 _REGIONS = dict(
@@ -114,7 +119,8 @@ def named(gauge: str, helpers: list[str]) -> pd.DataFrame:
 def for_place(lat, lon, area_km2, river) -> tuple[pd.Series, pd.DataFrame]:
     """A place on a river, and the gauges that can help it, the most promising first.
 
-    ``larger`` tells how many times more water there is at the place than at each gauge.
+    The ``note`` of the place tells the user if it may be on the wrong river. ``larger`` tells
+    how many times more water there is at the place than at each gauge.
     """
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise ValueError(
@@ -134,11 +140,13 @@ def for_place(lat, lon, area_km2, river) -> tuple[pd.Series, pd.DataFrame]:
     )
     nearby = _nearby(table, lat, lon)
     placed = gl.place(pd.concat([here, nearby[here.columns.union(nearby.columns, sort=False)]]))
-    place = placed.loc["place:here"]
+    place = placed.loc["place:here"].copy()
+    pieces = _pieces(placed)
+    place["note"] = _doubt(place, _larger_river(pieces, lat, lon, place.drains_km2))
     if place.sure == "none":
-        raise ValueError(f"The place {lat}, {lon} is not on a river: {place.why}.")
+        raise ValueError(f"The place {lat}, {lon} is not on a river of the map: {place.note}")
     helpers = _helpers(placed, "place:here").replace({"where": {"same gauge": "same place"}})
-    size = _average_flow(placed)
+    size = _average_flow(placed, pieces)
     larger = size["place:here"] / size.reindex(helpers.gauge)
     # Where the map knows no flow, as in a desert, the land has to do.
     land = place.drains_km2 / helpers.drains_km2.to_numpy()
@@ -201,8 +209,7 @@ def _order(helpers: pd.DataFrame, here: str) -> pd.Index:
 
     Together they know more. Gauges that a second agency lists as well come last.
     """
-    agency = helpers.gauge.str.partition(":")[0]
-    own = agency != here.partition(":")[0]
+    own = ~helpers.gauge.str.startswith(here.partition(":")[0] + ":")
     table = helpers.assign(own=own).sort_values(["expected", "own", "gauge"])
     again = table.groupby("site").cumcount() > 0
     kind = table["where"].where(~table["where"].isin(["upstream", "downstream"]), "river")
@@ -211,18 +218,67 @@ def _order(helpers: pd.DataFrame, here: str) -> pd.Index:
     return table.assign(again=again, turn=turn).sort_values(["again", "turn"], kind="stable").index
 
 
-def _average_flow(placed: pd.DataFrame) -> pd.Series:
-    """The average flow in m³/s at every gauge, going by the river map."""
-    on_river = placed[placed.river_id.notna()]
-    numbers = on_river.river_id.astype("int64")
+def _pieces(placed: pd.DataFrame) -> pd.DataFrame | None:
+    """The pieces of river on the map around some gauges. None if no gauge is on a river."""
+    numbers = placed.river_id.dropna()
+    if numbers.empty:
+        return None
     region = _REGIONS[int(str(numbers.iloc[0])[0])]
-    west, east = on_river.river_lon.min() - 0.1, on_river.river_lon.max() + 0.1
-    south, north = on_river.river_lat.min() - 0.1, on_river.river_lat.max() + 0.1
+    west, east = placed.longitude.min() - 0.1, placed.longitude.max() + 0.1
+    south, north = placed.latitude.min() - 0.1, placed.latitude.max() + 0.1
     pieces = hs.rivers(region, bbox=(west, south, east, north), progress=False)
-    pieces = pieces.drop_duplicates("HYRIV_ID").set_index("HYRIV_ID")
+    return pieces.drop_duplicates("HYRIV_ID").set_index("HYRIV_ID")
+
+
+def _average_flow(placed: pd.DataFrame, pieces: pd.DataFrame) -> pd.Series:
+    """The average flow in m³/s at every gauge, going by the river map."""
     per_km2 = pieces.DIS_AV_CMS / pieces.UPLAND_SKM
-    flow = numbers.map(per_km2) * on_river.drains_km2.astype(float)
+    on_river = placed[placed.river_id.notna()]
+    flow = on_river.river_id.astype("int64").map(per_km2) * on_river.drains_km2.astype(float)
     return flow.where(flow > 0).reindex(placed.index)
+
+
+def _larger_river(pieces: pd.DataFrame | None, lat: float, lon: float, drains: float) -> str:
+    """What to say if there is a much larger river close by. The user may mean that one."""
+    if pieces is None:
+        return ""
+    in_km = np.array([np.cos(np.radians(lat)), 1]) * _KM_PER_DEGREE
+    lines = shapely.transform(pieces.geometry.to_numpy(), lambda xy: (xy - [lon, lat]) * in_km)
+    near = pd.DataFrame({"land": pieces.UPLAND_SKM, "km": shapely.distance(lines, _HERE)})
+    near = near[near.km <= _IN_REACH]
+    # A river hardly grows in so few km, so these are all pieces of the largest one.
+    largest = near[near.land > 0.8 * near.land.max()]
+    if largest.empty or largest.land.max() < 2 * drains:
+        return ""
+    land, km = largest.loc[largest.km.idxmin()]
+    return (
+        f" One that drains {land:,.0f} km² is {_distance(km)} away: "
+        f"if you mean that one, say area_km2={land:.0f}."
+    )
+
+
+def _doubt(place: pd.Series, larger: str) -> str:
+    """What the user should know about the river that a place was put on, if anything."""
+    asked = place.drainage_area_km2 > 0
+    if place.sure == "none":
+        why = place.why.replace("no published area, and ", "").replace("the published ", "")
+        return f"{why}.{larger}"
+    if place.sure == "high" or (place.sure == "middle" and not larger):
+        return ""
+    if asked:
+        why = place.why.replace("published area", "area_km2")
+        return f"It is not certain that this is the right river: {why}."
+    note = (
+        f"The place was put on a river that drains {place.drains_km2:,.0f} km², "
+        f"{_distance(place.km_to_river)} away on the map."
+    )
+    if larger:
+        return note + larger
+    return f"{note} To be sure, say area_km2=..., the land that drains to the place."
+
+
+def _distance(km: float) -> str:
+    return f"{km:.1f} km" if km >= 0.9995 else f"{1000 * km:.0f} m"
 
 
 def _km(lat, lon, here_lat: float, here_lon: float) -> np.ndarray:

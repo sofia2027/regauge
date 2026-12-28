@@ -117,8 +117,49 @@ def test_your_own_number_for_the_land_that_drains_to_a_place():
 
 
 def test_a_place_far_from_any_river():
-    with pytest.raises(ValueError, match="no river within 5 km"):
+    with pytest.raises(ValueError, match="no river within 5 km.$"):
         finding.for_place(2.0, 0.5, None, None)
+
+
+def test_a_place_that_is_nearly_on_a_river():
+    with pytest.raises(ValueError) as error:
+        finding.for_place(1.5 * world.KM, 10 * world.KM, None, None)
+    assert "is not on a river of the map: no river within 1 km. " in str(error.value)
+    assert "One that drains 10,000 km² is 1.5 km away" in str(error.value)
+    assert "say area_km2=10000." in str(error.value)
+
+
+def test_a_number_that_fits_no_river():
+    with pytest.raises(ValueError) as error:
+        finding.for_place(0.0, 10 * world.KM, 500_000.0, None)
+    assert "no river here drains 500,000 km². " in str(error.value)
+    assert "say area_km2=10000." in str(error.value)
+
+
+def test_a_brook_next_to_a_large_river():
+    here, _ = finding.for_place(3 * world.KM, 10 * world.KM, None, None)
+    assert here.drains_km2 == 42
+    assert "a river that drains 42 km², 0 m away" in here.note
+    assert "One that drains 10,000 km² is 3.0 km away" in here.note
+    assert "say area_km2=10000." in here.note
+    here, _ = finding.for_place(3 * world.KM, 10 * world.KM, 10_000.0, None)
+    assert here.drains_km2 == 10_000
+    assert here.note.endswith("area_km2 fits, 3.0 km from the river.")
+
+
+def test_a_place_that_may_be_on_the_wrong_river():
+    here, _ = finding.for_place(0.6 * world.KM, 10 * world.KM, None, None)
+    assert "600 m" in here.note and "area_km2=..." in here.note
+    here, _ = finding.for_place(0.1 * world.KM, 10 * world.KM, None, None)
+    assert here.note == ""
+
+
+def test_a_place_where_nobody_measures(monkeypatch):
+    far = world.gauges().assign(latitude=50.0)
+    monkeypatch.setattr(loading, "gauges", lambda: far)
+    here, helpers = finding.for_place(0.0, 20 * world.KM, None, None)
+    assert here.drains_km2 == 9_900
+    assert helpers.empty
 
 
 @pytest.mark.parametrize("lat, lon", [(95, 0), (np.nan, 0), (0, 400)])
