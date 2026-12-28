@@ -44,6 +44,14 @@ def test_the_text_when_a_helper_measures_the_same_water(river, broken):
     assert "20 days estimated, typically less than 1% off" in text
 
 
+@pytest.mark.parametrize(
+    "error, words", [(0.4, "less than 1%"), (0.5, "less than 1%"), (1.0, "1%")]
+)
+def test_nothing_is_zero_percent_off(record, error, words):
+    record.error = error
+    assert f"estimated, typically {words} off" in str(record)
+
+
 def test_long_names_are_shortened(record):
     record.helpers["name"] = "A very long name of a gauge that goes on and on"
     record.helpers["where"] = "same gauge"

@@ -48,7 +48,10 @@ def complete(
     if gauge in problems:
         raise RuntimeError(f"The record of {gauge} can't be loaded: {problems[gauge]}")
     if gauge not in flow:
-        raise ValueError(f"There is no daily flow of {gauge!r} ({here.station_name}) to load.")
+        raise ValueError(
+            f"There is no daily flow of {gauge!r} ({here.station_name}). "
+            "It may only measure the water level."
+        )
     flow = flow[gauge]
     flow = flow[flow.first_valid_index() : flow.last_valid_index()]
     asked = filling.ask(flow, start, end, hide)

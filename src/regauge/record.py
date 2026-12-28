@@ -156,7 +156,7 @@ def _days(number: int, width: int = 0) -> str:
 
 
 def _percent(error: float) -> str:
-    return "less than 1%" if error < 0.5 else f"{error:.0f}%"
+    return "less than 1%" if error < 1 else f"{error:.0f}%"
 
 
 def _short(name: str, most: int = 40) -> str:

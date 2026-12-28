@@ -168,7 +168,7 @@ def test_a_helper_whose_agency_does_not_answer(agencies):
 
 
 def test_a_gauge_without_any_flow(agencies):
-    with pytest.raises(ValueError, match="no daily flow of 'one:side' .Side Mill."):
+    with pytest.raises(ValueError, match="no daily flow of 'one:side' .Side Mill.*water level"):
         rg.complete("one:side")
 
 
