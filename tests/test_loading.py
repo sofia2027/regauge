@@ -434,6 +434,35 @@ def test_two_different_flows_that_do_not_go_away(rivretrieve, monkeypatch):
     assert len(asked) == 3
 
 
+def test_two_different_flows_on_many_days(rivretrieve, monkeypatch):
+    # At the canal in Smeermaas there are so many that asking around each of them would take hours.
+    polars, asked = pytest.importorskip("polars"), []
+
+    def fetch(chosen, *, start, end, **_):
+        asked.append((start, end))
+        assert len(asked) < 50, "it goes on and on"
+        wrong = pd.date_range("2020-02-01", "2023-12-31", freq="30D")
+        further = pd.Timedelta(days=2)
+        wrong = wrong[(wrong >= day(start) - further) & (wrong <= day(end) + further)]
+        if wrong.empty:
+            times = [time.to_pydatetime() for time in pd.date_range(start, end)]
+            name = "tiel.waal", "discharge_m3s_gem24h", "a"
+            rows = [(*name, time, 1.0, "m3/s") for time in times]
+            return SimpleNamespace(issues=[], to_polars=lambda: answer(polars, rows))
+        message = f"nl_rws duplicate timestamp conflict at {wrong[0]:%Y-%m-%d}T00:00:00+01:00 for"
+        issue = {"code": "source.unsupported_structure", "severity": "error"}
+        issue = SimpleNamespace(**issue, message=message, details={"station_id": "tiel.waal"})
+        return SimpleNamespace(issues=[issue], to_polars=lambda: answer(polars, []))
+
+    monkeypatch.setattr(rivretrieve, "fetch", fetch)
+    start, end = day("2020-01-01"), day("2023-12-31")
+    flows, problems = loading._ask("nl_rws", ["tiel.waal"], start, end)
+    assert "duplicate timestamp" in problems["nl_rws:tiel.waal"]
+    assert len(asked) < 10
+    # What came before is fine.
+    assert day("2020-01-15") in flows["nl_rws:tiel.waal"].index
+
+
 @pytest.mark.network
 @pytest.mark.parametrize(
     "gauge, lowest, highest",

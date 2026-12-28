@@ -176,11 +176,14 @@ def _load(order: list[str], years, enough, progress: bool) -> tuple[pd.DataFrame
         # An agency that gave nothing at all won't do so the next time.
         silent = {_agency(name) for name in wrong} - {_agency(name) for name in found}
         order = [name for name in order if _agency(name) not in silent]
+    flows = pd.DataFrame() if flows is None else flows
     notes = []
     for problem in dict.fromkeys(problems.values()):
-        without = [name for name in problems if problems[name] == problem]
-        notes.append(f"Without {_and(without)}: {problem}")
-    return pd.DataFrame() if flows is None else flows, notes
+        names = [name for name in problems if problems[name] == problem]
+        without, part = [n for n in names if n not in flows], [n for n in names if n in flows]
+        notes += [f"Without {_and(without)}: {problem}"] if without else []
+        notes += [f"Only a part of {_and(part)}: {problem}"] if part else []
+    return flows, notes
 
 
 def _on_the_river(flows: pd.DataFrame, about: pd.DataFrame) -> pd.DataFrame:

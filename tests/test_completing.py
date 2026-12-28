@@ -167,6 +167,17 @@ def test_a_helper_whose_agency_does_not_answer(agencies):
     assert "two:below" not in agencies.helpers
 
 
+def test_a_helper_that_gives_only_a_part(agencies):
+    problem = "one did not give all of it (timeout)."
+    agencies.problems["one:above"] = problem
+    agencies.problems["one:side"] = problem
+    record = rg.complete("one:here")
+    # The part that is there helps.
+    assert record.helpers.set_index("gauge").days["one:above"] > 0
+    assert f"Only a part of one:above: {problem}" in record.notes
+    assert f"Without one:side: {problem}" in record.notes
+
+
 def test_a_gauge_without_any_flow(agencies):
     with pytest.raises(ValueError, match="no daily flow of 'one:side' .Side Mill.*water level"):
         rg.complete("one:side")

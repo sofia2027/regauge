@@ -72,6 +72,9 @@ _UNKNOWN = pd.NaT, pd.NaT
 #: What RivRetrieve says when an agency gives two different flows for one day. It then refuses
 #: everything that was asked for this gauge.
 _TWO_FLOWS = re.compile(r"duplicate timestamp conflict at (\d{4}-\d\d-\d\d)")
+#: Go around so many of these days, each time with two more questions. No Dutch gauge has more
+#: than one, except for a canal with a value every ten minutes that calls each the day's average.
+_AT_MOST = 2
 #: RivRetrieve looks so much further than the period that it is asked for.
 _FURTHER = pd.Timedelta(days=2)
 #: The more years these agencies are asked for, the longer they take. The others send whole
@@ -262,8 +265,11 @@ def _open(opened, closed, start, end) -> tuple[pd.Timestamp, pd.Timestamp]:
     return start, end if pd.isna(closed) else min(end, closed + spare)
 
 
-def _ask(provider: str, stations: list[str], start, end) -> tuple[dict, dict]:
-    """Ask an agency one question. Gives the flow by gauge, and by gauge what went wrong."""
+def _ask(provider: str, stations: list[str], start, end, around=_AT_MOST) -> tuple[dict, dict]:
+    """Ask an agency one question. Gives the flow by gauge, and by gauge what went wrong.
+
+    Goes ``around`` so many days for which the agency gives two different flows.
+    """
     rr = _rivretrieve()
 
     def everywhere(message: str) -> dict[str, str]:
@@ -300,7 +306,7 @@ def _ask(provider: str, stations: list[str], start, end) -> tuple[dict, dict]:
             station = (issue.details or {}).get("station_id")
             clash = _TWO_FLOWS.search(issue.message)
             day = pd.Timestamp(clash[1]) if clash else pd.NaT
-            if station and first - _FURTHER <= day <= last + _FURTHER:
+            if station and around and first - _FURTHER <= day <= last + _FURTHER:
                 two_flows[station] = day
             else:
                 problems |= {f"{provider}:{station}": message} if station else everywhere(message)
@@ -315,7 +321,7 @@ def _ask(provider: str, stations: list[str], start, end) -> tuple[dict, dict]:
         away = _FURTHER + one_day
         for begin, until in ((start, day - away), (day + away + one_day, end)):
             if begin <= until:
-                part, wrong = _ask(provider, [station], begin, until)
+                part, wrong = _ask(provider, [station], begin, until, around - 1)
                 parts += part.values()
                 problems |= wrong
         if parts:
