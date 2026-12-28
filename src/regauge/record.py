@@ -89,7 +89,8 @@ class Record:
         first = None if start is None else tables.day(start)
         last = None if end is None else tables.day(end, last=True)
         days = self.days.loc[first:last]
-        if ax is None:
+        ours = ax is None
+        if ours:
             ax = plt.figure(figsize=(10, 4), layout="constrained").add_subplot()
         estimated = days.kind == "estimated"
         # The line of the estimates starts and ends at the measured days next to it.
@@ -109,9 +110,14 @@ class Record:
         ax.set_ylabel(f"flow ({self.unit})" if self.unit else "flow")
         ax.set_ylim(bottom=0)
         ax.set_xlim(days.index[0], days.index[-1])
-        ax.set_title(self.name or self.gauge)
-        if ax.get_legend_handles_labels()[0]:
-            ax.legend(frameon=False)
+        kinds = len(ax.get_legend_handles_labels()[0])
+        pad, where = None, {}
+        if ours and kinds:
+            # Between the title and the picture, the legend covers no flow.
+            pad, where = 26, {"ncols": kinds, "loc": "lower center", "bbox_to_anchor": (0.5, 1)}
+        ax.set_title(self.name or self.gauge, pad=pad)
+        if kinds:
+            ax.legend(frameon=False, **where)
         return ax
 
 

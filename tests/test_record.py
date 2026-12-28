@@ -124,6 +124,27 @@ def test_the_picture(record):
     assert part[0] > first and part[1] < last
 
 
+def test_the_legend_does_not_cover_the_flow(record):
+    ax = record.plot()
+    ax.figure.canvas.draw()
+    legend, title = ax.get_legend().get_window_extent(), ax.title.get_window_extent()
+    assert legend.y0 >= ax.get_window_extent().y1
+    assert not legend.overlaps(title)
+
+
+def test_title_and_legend_fit_into_your_own_picture(record):
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure = plt.figure()
+    ax = record.plot(ax=figure.add_subplot())
+    figure.canvas.draw()
+    for part in (ax.get_legend(), ax.title):
+        box = part.get_window_extent()
+        assert box.x0 >= 0 and box.x1 <= figure.bbox.width and box.y1 <= figure.bbox.height
+    plt.close("all")
+
+
 def test_a_picture_without_anything_in_it(broken):
     pytest.importorskip("matplotlib").use("Agg")
     record = rg.fill(broken, broken.rename("nothing") * np.nan)

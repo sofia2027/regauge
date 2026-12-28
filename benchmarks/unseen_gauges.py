@@ -10,6 +10,7 @@ measured, asks regauge for it, and writes one row per gauge. This takes about tw
 prints the tables of README.md, which explains the three tests.
 """
 
+import glob
 import sys
 import time
 import zlib
@@ -259,6 +260,8 @@ PLACES = {
 
 def tables(paths: list[str]) -> None:
     """The results in the form of README.md. Every number is the middle one of the gauges."""
+    # Windows leaves it to the program to find out what *.csv stands for.
+    paths = [found for path in paths for found in sorted(glob.glob(path)) or [path]]
     every = pd.concat([pd.read_csv(path) for path in paths], ignore_index=True)
     rows = every[every.tested.eq(True)].copy()
     failed = rows[rows.closed_off.isna()]
