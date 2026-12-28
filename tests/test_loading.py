@@ -1,6 +1,7 @@
 """Gauges and flows from RivRetrieve. Its list of gauges is on the computer, the flows are not."""
 
 import datetime as dt
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -37,6 +38,16 @@ def test_some_lists_say_when_a_gauge_was_open(rivretrieve):
     assert british.closed.notna().sum() > 300
     assert gauges.loc["fr_hubeau:K250601001"].closed == day("1984-01-01")
     assert pd.isna(gauges.loc["usgs_nwis:04216418"].opened)
+
+
+def test_only_dutch_places_that_measure_the_flow(rivretrieve):
+    # RivRetrieve lists 689 places. Nearly all of them only measure the water level.
+    dutch = loading.gauges().query("provider_id == 'nl_rws'")
+    assert set(loading._DUTCH) == set(dutch.station_id)
+    assert 25 < len(dutch) < 50
+    assert dutch.loc["nl_rws:tiel.waal"].opened == day("1989-01-01")
+    assert pd.isna(dutch.loc["nl_rws:tiel.waal"].closed)
+    assert dutch.loc["nl_rws:wilhelminabrug"].closed == day("1983-12-31")
 
 
 # --- which flow ---
@@ -128,8 +139,9 @@ def test_years_in_which_a_gauge_was_not_open_are_not_asked_for():
 
 
 def answer(polars, rows):
-    names = ["station_id", "product_id", "series_id", "time", "value", "unit"]
-    return polars.DataFrame(rows, schema=names, orient="row")
+    text = dict.fromkeys(("station_id", "product_id", "series_id"), polars.String)
+    kinds = {**text, "time": polars.Datetime, "value": polars.Float64, "unit": polars.String}
+    return polars.DataFrame(rows, schema=kinds, orient="row")
 
 
 def test_the_day_is_the_one_at_the_gauge():
@@ -140,12 +152,27 @@ def test_the_day_is_the_one_at_the_gauge():
         ("swiss", "mean", "x", dt.datetime(2020, 6, 30, 22), 2.0, "m3/s"),
         ("argentine", "mean", "x", dt.datetime(2020, 1, 1, 3), 3.0, "m3/s"),
         ("english", "mean", "x", dt.datetime(2020, 1, 1, 9), 4.0, "m3/s"),
+        # The Dutch write noon, for the day around it.
+        ("dutch", "mean", "x", dt.datetime(2020, 1, 1, 12), 5.0, "m3/s"),
+        ("dutch", "mean", "x", dt.datetime(2020, 1, 2, 12), 6.0, "m3/s"),
+        ("dutch", "mean", "x", dt.datetime(2020, 1, 3, 12), 7.0, "m3/s"),
     ]
-    wanted = {("swiss", "mean"), ("argentine", "mean"), ("english", "mean")}
+    wanted = {(station, "mean") for station, *_ in rows}
     flows = loading._by_gauge("some", answer(polars, rows), wanted)
     assert flows["some:swiss"].index.tolist() == [day("2020-01-01"), day("2020-07-01")]
     assert flows["some:argentine"].index.tolist() == [day("2020-01-01")]
     assert flows["some:english"].index.tolist() == [day("2020-01-01")]
+    assert flows["some:dutch"].index.tolist() == [day(f"2020-01-0{i}") for i in (1, 2, 3)]
+    assert flows["some:dutch"].tolist() == [5.0, 6.0, 7.0]
+
+
+def test_a_value_for_every_hour():
+    polars = pytest.importorskip("polars")
+    hours = [dt.datetime(2020, 1, 1) + dt.timedelta(hours=i) for i in range(48)]
+    rows = [("a", "mean", "x", hour, float(i // 12), "m3/s") for i, hour in enumerate(hours)]
+    flows = loading._by_gauge("some", answer(polars, rows), {("a", "mean")})
+    # The last two hours of a day count for the next one, as in Switzerland.
+    assert flows["some:a"].round(1).tolist() == [0.5, 2.3, 3.0]
 
 
 def test_only_what_was_wanted_and_the_longest_of_it():
@@ -302,6 +329,80 @@ def test_an_agency_with_one_large_file(rivretrieve, monkeypatch, tmp_path):
     assert 'rivretrieve.download("ca_eccc")' in problems["ca_eccc:05OE001"]
 
 
+@pytest.fixture
+def two_flows_on_one_day(rivretrieve, monkeypatch):
+    """The agency gives two different flows for the last day of 2021 at Tiel. RivRetrieve then
+    refuses all that was asked for this gauge. It also looks two days further than the period."""
+    polars, asked = pytest.importorskip("polars"), []
+    further = pd.Timedelta(days=2)
+
+    def fetch(chosen, *, start, end, **_):
+        days, rows, issues = pd.date_range(start, end), [], []
+        for station in rivretrieve.metadata(chosen)["station_id"]:
+            asked.append(station)
+            if station == "tiel.waal" and (
+                days[0] - further <= day("2021-12-31") <= days[-1] + further
+            ):
+                message = "nl_rws duplicate timestamp conflict at 2021-12-31T00:00:00+01:00 for"
+                issue = {"code": "source.unsupported_structure", "severity": "error"}
+                details = {"station_id": station}
+                issues.append(SimpleNamespace(**issue, message=message, details=details))
+            else:
+                times = [time.to_pydatetime() for time in days]
+                rows += [(station, "discharge_m3s_gem24h", station, t, 1.0, "m3/s") for t in times]
+        return SimpleNamespace(issues=issues, to_polars=lambda: answer(polars, rows))
+
+    monkeypatch.setattr(rivretrieve, "fetch", fetch)
+    return asked
+
+
+def test_a_day_with_two_different_flows_does_not_cost_the_others(two_flows_on_one_day):
+    start, end = day("2020-01-01"), day("2023-12-31")
+    flows, problems = loading._ask("nl_rws", ["tiel.waal", "olst"], start, end)
+    assert problems == {}
+    days = pd.date_range(start, end)
+    assert days.isin(flows["nl_rws:olst"].index).all()
+    lost = days[~days.isin(flows["nl_rws:tiel.waal"].index)]
+    assert lost.equals(pd.date_range("2021-12-29", "2022-01-02"))
+    # Only this gauge is asked again.
+    assert two_flows_on_one_day == ["olst", "tiel.waal", "tiel.waal", "tiel.waal"]
+
+
+@pytest.mark.parametrize(
+    "start, end, first, last",
+    [
+        ("2021-12-01", "2021-12-29", "2021-12-01", "2021-12-28"),
+        ("2021-12-01", "2021-12-31", "2021-12-01", "2021-12-28"),
+        ("2021-12-31", "2022-01-31", "2022-01-03", "2022-01-31"),
+        ("2022-01-03", "2022-01-31", "2022-01-03", "2022-01-31"),
+    ],
+)
+def test_a_day_with_two_different_flows_at_the_edge(two_flows_on_one_day, start, end, first, last):
+    flows, problems = loading._ask("nl_rws", ["tiel.waal"], day(start), day(end))
+    assert problems == {}
+    assert flows["nl_rws:tiel.waal"][start:end].index.equals(pd.date_range(first, last))
+
+
+def test_two_different_flows_that_do_not_go_away(rivretrieve, monkeypatch):
+    # This agency sends all its years in one file, whatever it is asked for.
+    polars, asked = pytest.importorskip("polars"), []
+
+    def fetch(chosen, *, start, end, **_):
+        asked.append((start, end))
+        message = "nl_rws duplicate timestamp conflict at 2021-12-31T00:00:00+01:00 for"
+        details = {"station_id": "tiel.waal"}
+        issue = {"code": "source.unsupported_structure", "severity": "error"}
+        issue = SimpleNamespace(**issue, message=message, details=details)
+        return SimpleNamespace(issues=[issue], to_polars=lambda: answer(polars, []))
+
+    monkeypatch.setattr(rivretrieve, "fetch", fetch)
+    start, end = day("2020-01-01"), day("2023-12-31")
+    flows, problems = loading._ask("nl_rws", ["tiel.waal"], start, end)
+    assert flows == {}
+    assert "duplicate timestamp" in problems["nl_rws:tiel.waal"]
+    assert len(asked) == 3
+
+
 @pytest.mark.network
 @pytest.mark.parametrize(
     "gauge, lowest, highest",
@@ -311,13 +412,14 @@ def test_an_agency_with_one_large_file(rivretrieve, monkeypatch, tmp_path):
         ("usgs_nwis:04216418", 1, 10),  # Tonawanda Creek at Attica
         ("au_bom:410730", 0.5, 5),  # the Cotter at Gingera
         ("ch_foen:2289", 800, 1300),  # the Rhine at Basel
+        ("nl_rws:eijsden.grens", 150, 350),  # the Meuse at Eijsden
     ],
 )
 def test_real_flows(rivretrieve, monkeypatch, gauge, lowest, highest):
     monkeypatch.setattr(loading, "_memory", {})
     flows, problems = loading.flows([gauge], range(2008, 2019), progress=False)
     assert problems == {}
-    assert flows[gauge].count() > 3650
+    assert flows[gauge].count() > 3900
     assert lowest < flows[gauge].mean() < highest
     assert flows[gauge].first_valid_index() == day("2008-01-01")
 
@@ -327,6 +429,14 @@ def test_the_first_day_of_a_period_is_there(rivretrieve):
     # The Swiss day begins the evening before, by the clock of the answer.
     flows, _ = loading._ask("ch_foen", ["2289"], day("2008-01-01"), day("2008-01-31"))
     assert flows["ch_foen:2289"].index.min() <= day("2008-01-01")
+
+
+@pytest.mark.network
+def test_two_different_flows_for_one_day_at_a_real_gauge(rivretrieve):
+    # The Waal at Tiel, on the last day of 2021. One day, the agency may correct it.
+    flows, problems = loading._ask("nl_rws", ["tiel.waal"], day("2020-01-01"), day("2023-12-31"))
+    assert problems == {}
+    assert len(flows["nl_rws:tiel.waal"]) > 1450
 
 
 def test_the_name_of_an_agency(rivretrieve):

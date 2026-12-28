@@ -1,40 +1,70 @@
-"""Which places in the Netherlands have a daily flow?
+"""Which places in the Netherlands have a daily flow, and in which years?
 
-RivRetrieve lists 689 of them, but most only measure the water level. This asks every place for
-its flow since 1900, one request per second, which takes about an hour, and writes the places that
-have a daily flow and the number of days to a file. Copy those with a hundred days or more to
+RivRetrieve lists 689 places, but most of them only measure the water level. The agency can count
+the days with a flow at many places at once, so this takes about a minute:
+
+    python tools/dutch_gauges.py
+
+It prints the places with a hundred days or more, with the first and the last year. Copy them to
 _DUTCH in src/regauge/loading.py.
-
-    python tools/dutch_gauges.py dutch.txt
 """
 
-import sys
+import json
+import time
+import urllib.request
 
 import rivretrieve as rr
 
-PERIODS = (
-    ("2015-01-01", "2024-12-28"),
-    ("2005-01-01", "2014-12-29"),
-    ("1900-01-01", "2004-12-31"),
+URL = (
+    "https://ddapi20-waterwebservices.rijkswaterstaat.nl"
+    "/ONLINEWAARNEMINGENSERVICES/OphalenAantalWaarnemingen"
 )
+#: Measured flow in surface water (OW), as the average of a day (GEM24H).
+WHAT = {
+    "Compartiment": {"Code": "OW"},
+    "Grootheid": {"Code": "Q"},
+    "ProcesType": "meting",
+    "WaardeBewerkingsMethode": {"Code": "GEM24H"},
+}
+AT_ONCE = 50
 
 
-def main(path: str) -> None:
-    found = rr.find(provider="nl_rws", quantity="discharge", frequency="P1D", statistic="mean")
-    places = sorted(rr.metadata(found)["station_id"])
-    with_flow: dict[str, int] = {}
-    for start, end in PERIODS:
-        left = [place for place in places if place not in with_flow]
-        for i in range(0, len(left), 25):
-            some = rr.pick(found, station=left[i : i + 25], on_issue="ignore")
-            rows = rr.fetch(some, start=start, end=end, on_issue="ignore").to_polars()
-            if rows.height:
-                rows = rows.filter(rows["value"].is_not_null())
-                with_flow |= dict(rows.group_by("station_id").len().rows())
-            print(f"{start[:4]}: {min(i + 25, len(left))} of {len(left)}, {len(with_flow)} found")
-            with open(path, "w", encoding="utf-8") as file:
-                file.writelines(f"{place}\t{with_flow[place]}\n" for place in sorted(with_flow))
+def count(places: list[str], first: int, last: int) -> dict[str, dict[int, int]]:
+    """The number of days with a flow, by place and year."""
+    question = {
+        "AquoMetadataLijst": [WHAT],
+        "Groeperingsperiode": "Jaar",
+        "LocatieLijst": [{"Code": place} for place in places],
+        "Periode": {
+            "Begindatumtijd": f"{first}-01-01T00:00:00.000+01:00",
+            "Einddatumtijd": f"{last}-12-31T00:00:00.000+01:00",
+        },
+    }
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    request = urllib.request.Request(URL, json.dumps(question).encode(), headers)
+    with urllib.request.urlopen(request, timeout=120) as answer:
+        text = answer.read()
+    found: dict[str, dict[int, int]] = {}
+    for series in json.loads(text)["AantalWaarnemingenPerPeriodeLijst"] if text else []:
+        days = found.setdefault(series["Locatie"]["Code"], {})
+        for part in series["AantalMetingenPerPeriodeLijst"]:
+            year = part["Groeperingsperiode"]["Jaarnummer"]
+            days[year] = max(days.get(year, 0), part["AantalMetingen"])
+    return found
+
+
+def main() -> None:
+    listed = rr.find(provider="nl_rws", quantity="discharge", frequency="P1D", on_issue="ignore")
+    places = sorted(rr.metadata(listed)["station_id"].to_list())
+    found = {}
+    for first in range(0, len(places), AT_ONCE):
+        found |= count(places[first : first + AT_ONCE], 1900, time.localtime().tm_year)
+        time.sleep(1)
+    for place, days in sorted(found.items()):
+        if sum(days.values()) >= 100:
+            years = [year for year, number in days.items() if number > 1]
+            print(f'    "{place}": ({min(years)}, {max(years)}),  # {sum(days.values())} days')
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main()

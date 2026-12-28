@@ -5,6 +5,7 @@ Everything that regauge has to know about RivRetrieve and the agencies is in thi
 
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import cache
 from operator import itemgetter
@@ -59,7 +60,48 @@ _OPEN = {
     "uk_nrfa": ("opened", "closed"),
 }
 
+#: The Dutch places with a daily flow, and the first and the last year of it. RivRetrieve lists
+#: 689 places, but the others only measure the water level. From tools/dutch_gauges.py.
+_DUTCH: dict[str, tuple[int, int | None]] = {
+    "arnhem.nederrijn": (2024, None),
+    "blaarthem": (1980, 1982),
+    "bosscherveld.overlaat": (1989, 2011),
+    "bunde.kanaal": (1979, None),
+    "crevecoeur": (1962, 1982),
+    "delden.sluis.boven": (1971, 2009),
+    "driel.boven": (1989, None),
+    "eefde.sluis.boven": (1970, 2006),
+    "eijsden.grens": (1950, None),
+    "engelen": (1976, 1979),
+    "hagestein.boven": (1989, None),
+    "haghorst": (1981, 1984),
+    "hengelo.sluis.boven": (1970, 2009),
+    "katsberg.inlaat": (1977, 1989),
+    "lagewitsie": (1974, 1983),
+    "lith.sluis": (1981, 2018),
+    "lobith.bovenrijn.tolkamer": (1989, None),
+    "maasbracht": (1971, 1980),
+    "maastricht.borgharen.maas.beneden": (1975, None),
+    "maastricht.sintpieter": (1991, None),
+    "megen.maas": (2016, None),
+    "millingenaanderijn.pannerdensekop": (1989, None),
+    "olst": (1989, None),
+    "pannerden.pannerdenschkanaal": (1989, None),
+    "runkampen": (1976, 1984),
+    "smeermaas.zuidwillemsvaart": (1979, None),
+    "tiel.waal": (1989, None),
+    "venlo": (2016, None),
+    "weert.lozen": (1979, None),
+    "westervoort.ijsselkop": (1989, None),
+    "wilhelminabrug": (1974, 1983),
+}
+
 _UNKNOWN = pd.NaT, pd.NaT
+#: What RivRetrieve says when an agency gives two different flows for one day. It then refuses
+#: everything that was asked for this gauge.
+_TWO_FLOWS = re.compile(r"duplicate timestamp conflict at (\d{4}-\d\d-\d\d)")
+#: RivRetrieve looks so much further than the period that it is asked for.
+_FURTHER = pd.Timedelta(days=2)
 #: The more years these agencies are asked for, the longer they take. The others send whole
 #: records, or need as long for one year as for fifty.
 _BY_THE_YEAR = (
@@ -69,6 +111,7 @@ _BY_THE_YEAR = (
     "de_bayern",
     "it_piemonte",
     "lt_lhmt",
+    "nl_rws",
     "pe_senamhi",
     "usgs_nwis",
 )
@@ -93,7 +136,10 @@ def gauges() -> pd.DataFrame:
         for column, source in zip(("opened", "closed"), sources):
             days = [_listed(text, last=column == "closed") for text in dates[source].to_list()]
             table.loc[names, column] = pd.Series(days, names, dtype="datetime64[ns]")
-    return table
+    for station, (first, last) in _DUTCH.items():
+        table.loc[f"nl_rws:{station}", "opened"] = tables.day(first)
+        table.loc[f"nl_rws:{station}", "closed"] = tables.day(last, last=True) if last else pd.NaT
+    return table[(table.provider_id != "nl_rws") | table.station_id.isin(_DUTCH)]
 
 
 @cache
@@ -257,10 +303,12 @@ def _ask(provider: str, stations: list[str], start, end) -> tuple[dict, dict]:
     found = rr.find(provider=provider, **kind, on_issue="ignore")
     chosen = rr.pick(found, station=series.station_id.unique().tolist(), on_issue="ignore")
     # A day begins at midnight at the gauge, which can be the evening before in the answer.
-    period = {"start": f"{start - pd.Timedelta(days=1):%Y-%m-%d}", "end": f"{end:%Y-%m-%d}"}
+    one_day = pd.Timedelta(days=1)
+    first, last = start - one_day, end
+    period = {"start": f"{first:%Y-%m-%d}", "end": f"{last:%Y-%m-%d}"}
     policy = rr.RequestPolicy(page_size=_ROWS_PER_PAGE.get(provider))
     result = rr.fetch(chosen, **period, on_issue="ignore", policy=policy)
-    problems = {}
+    problems, two_flows = {}, {}
     for issue in result.issues:
         if issue.code == "bulk.store_missing":
             load = f'rivretrieve.download("{provider}")'
@@ -269,12 +317,29 @@ def _ask(provider: str, stations: list[str], start, end) -> tuple[dict, dict]:
         if issue.severity == "error":
             message = f"{provider} did not give all of it ({issue.message.rstrip('.')})."
             station = (issue.details or {}).get("station_id")
-            problems |= {f"{provider}:{station}": message} if station else everywhere(message)
+            clash = _TWO_FLOWS.search(issue.message)
+            day = pd.Timestamp(clash[1]) if clash else pd.NaT
+            if station and first - _FURTHER <= day <= last + _FURTHER:
+                two_flows[station] = day
+            else:
+                problems |= {f"{provider}:{station}": message} if station else everywhere(message)
     wanted = set(zip(series.station_id, series.product_id))
     table = result.to_polars()
     if series.attrs["not_wanted"]:
         table = table.filter(~table["series_id"].is_in(series.attrs["not_wanted"]))
-    return _by_gauge(provider, table, wanted), problems
+    flows = _by_gauge(provider, table, wanted)
+    for station, day in two_flows.items():
+        # Nobody knows which of the two is right, but the years before and after it are fine.
+        parts = []
+        away = _FURTHER + one_day
+        for begin, until in ((start, day - away), (day + away + one_day, end)):
+            if begin <= until:
+                part, wrong = _ask(provider, [station], begin, until)
+                parts += part.values()
+                problems |= wrong
+        if parts:
+            flows[f"{provider}:{station}"] = _join(parts)
+    return flows, problems
 
 
 def _series(rr, provider: str, stations: list[str]) -> pd.DataFrame:
@@ -302,8 +367,9 @@ def _by_gauge(provider: str, table, wanted: set[tuple[str, str]]) -> dict[str, p
             "station": table["station_id"].to_list(),
             "product": table["product_id"].to_list(),
             "series": table["series_id"].to_list(),
-            # Times are in UTC. Midnight in Switzerland is 23:00 of the day before.
-            "date": pd.DatetimeIndex(table["time"].to_numpy()).round("D"),
+            # Some times are in UTC, where midnight in Switzerland is 22:00 or 23:00 of the day
+            # before. Others are at noon of the day itself.
+            "date": (pd.DatetimeIndex(table["time"].to_numpy()) + pd.Timedelta("2h")).floor("D"),
             "value": np.asarray(table["value"].to_numpy(), dtype=float),
         }
     )
@@ -311,7 +377,7 @@ def _by_gauge(provider: str, table, wanted: set[tuple[str, str]]) -> dict[str, p
     frame = frame[pairs.isin(wanted)]
     pieces: dict[str, list] = {}
     for (station, product, _), rows in frame.groupby(["station", "product", "series"]):
-        piece = rows.drop_duplicates("date", keep="last").set_index("date").value.sort_index()
+        piece = rows.groupby("date").value.mean()
         pieces.setdefault(station, []).append((product in _NOT_CHECKED, -len(piece), piece))
     result = {}
     for station, found in pieces.items():
