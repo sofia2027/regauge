@@ -1,0 +1,226 @@
+"""Gauges and flows from RivRetrieve. Its list of gauges is on the computer, the flows are not."""
+
+import datetime as dt
+
+import pandas as pd
+import pytest
+
+from regauge import loading
+
+
+@pytest.fixture
+def rivretrieve():
+    return pytest.importorskip("rivretrieve", reason="RivRetrieve needs Python 3.13")
+
+
+def day(text):
+    return pd.Timestamp(text)
+
+
+# --- the list of gauges ---
+
+
+def test_the_list_has_every_gauge_with_a_daily_flow(rivretrieve):
+    gauges = loading.gauges()
+    assert len(gauges) > 70_000
+    assert gauges.index.is_unique
+    tonawanda = gauges.loc["usgs_nwis:04216418"]
+    assert "TONAWANDA" in tonawanda.station_name.upper()
+    assert tonawanda.latitude == pytest.approx(42.86, abs=0.01)
+    assert tonawanda.drainage_area_km2 == pytest.approx(199, abs=2)
+
+
+def test_some_lists_say_when_a_gauge_was_open(rivretrieve):
+    gauges = loading.gauges()
+    british = gauges[gauges.provider_id == "uk_nrfa"]
+    assert british.opened.notna().all()
+    assert british.closed.notna().sum() > 300
+    assert gauges.loc["fr_hubeau:K250601001"].closed == day("1984-01-01")
+    assert pd.isna(gauges.loc["usgs_nwis:04216418"].opened)
+
+
+# --- which flow ---
+
+
+def test_only_flows_that_were_measured(rivretrieve):
+    # This gauge also has a flow as it would be without the use of water. Nobody measured that.
+    series = loading._series(rivretrieve, "uk_nrfa", ["39001"])
+    assert list(series.product_id) == ["gdf"]
+    series = loading._series(rivretrieve, "au_bom", ["410730"])
+    assert list(series.product_id) == ["discharge_daily_mean_24hr"]
+    every = rivretrieve.series(rivretrieve.find(provider="usgs_nwis", on_issue="ignore"))
+    made_up = every.filter(every["description"].str.contains("Regression").fill_null(False))
+    stations = made_up["station_id"].unique().to_list()[:20]
+    assert stations
+    series = loading._series(rivretrieve, "usgs_nwis", stations)
+    assert not set(series.series_id) & set(made_up["series_id"])
+
+
+def test_a_flow_whose_kind_is_unknown_is_better_than_none(rivretrieve):
+    sweden = loading.gauges().query("provider_id == 'se_smhi'").station_id.iloc[0]
+    assert len(loading._series(rivretrieve, "se_smhi", [sweden])) == 1
+
+
+# --- what to ask ---
+
+
+def test_one_question_for_all_gauges_of_an_agency():
+    asked = loading._questions("uk_nrfa", ["a", "b"], day("1950-01-01"), day("2020-12-31"), {})
+    assert asked == [(["a", "b"], day("1950-01-01"), day("2020-12-31"))]
+
+
+def test_france_is_asked_for_one_gauge_and_five_years_at_a_time():
+    dates = {"a": (pd.NaT, pd.NaT), "b": (pd.NaT, pd.NaT)}
+    asked = loading._questions("fr_hubeau", ["a", "b"], day("2009-06-01"), day("2020-12-31"), dates)
+    assert asked == [
+        (["a"], day("2009-06-01"), day("2014-05-31")),
+        (["a"], day("2014-06-01"), day("2019-05-31")),
+        (["a"], day("2019-06-01"), day("2020-12-31")),
+        (["b"], day("2009-06-01"), day("2014-05-31")),
+        (["b"], day("2014-06-01"), day("2019-05-31")),
+        (["b"], day("2019-06-01"), day("2020-12-31")),
+    ]
+
+
+def test_years_in_which_a_gauge_was_not_open_are_not_asked_for():
+    dates = {
+        "a": (day("2001-07-01"), day("2004-03-01")),
+        "b": (day("1960-01-01"), day("1970-01-01")),
+    }
+    asked = loading._questions("fr_hubeau", ["a", "b"], day("1990-01-01"), day("2020-12-31"), dates)
+    # A year more at both ends, in case the list is not exact.
+    assert asked == [(["a"], day("2000-07-01"), day("2005-03-01"))]
+
+
+# --- what comes back ---
+
+
+def answer(polars, rows):
+    names = ["station_id", "series_id", "time", "value", "unit"]
+    return polars.DataFrame(rows, schema=names, orient="row")
+
+
+def test_the_day_is_the_one_at_the_gauge():
+    polars = pytest.importorskip("polars")
+    rows = [
+        # Midnight in Switzerland, in Argentina, and nine in the morning in England.
+        ("swiss", "x", dt.datetime(2019, 12, 31, 23), 1.0, "m3/s"),
+        ("swiss", "x", dt.datetime(2020, 6, 30, 22), 2.0, "m3/s"),
+        ("argentine", "x", dt.datetime(2020, 1, 1, 3), 3.0, "m3/s"),
+        ("english", "x", dt.datetime(2020, 1, 1, 9), 4.0, "m3/s"),
+    ]
+    flows = loading._by_gauge("some", answer(polars, rows))
+    assert flows["some:swiss"].index.tolist() == [day("2020-01-01"), day("2020-07-01")]
+    assert flows["some:argentine"].index.tolist() == [day("2020-01-01")]
+    assert flows["some:english"].index.tolist() == [day("2020-01-01")]
+
+
+def test_the_longest_of_several_flows_is_taken():
+    polars = pytest.importorskip("polars")
+    days = [dt.datetime(2020, 1, 1) + dt.timedelta(days=i) for i in range(5)]
+    rows = [("a", "short", day, 1.0, "m3/s") for day in days[:2]]
+    rows += [("a", "long", day, 2.0, "m3/s") for day in days[1:]]
+    rows += [("a", "empty", day, None, "m3/s") for day in days]
+    rows += [("b", "feet", day, 9.0, "ft3/s") for day in days]
+    flows = loading._by_gauge("some", answer(polars, rows))
+    assert list(flows) == ["some:a"]
+    assert flows["some:a"].tolist() == [2.0] * 4
+
+
+# --- loading ---
+
+
+class Agency:
+    """Stands in for the agencies, and remembers what it was asked."""
+
+    def __init__(self, flows):
+        self.flows, self.asked = flows, []
+
+    def __call__(self, provider, stations, start, end):
+        self.asked.append((provider, tuple(stations), start, end))
+        if provider == "broken":
+            raise OSError("the line is dead")
+        if provider == "large":
+            return {}, "comes as one large file"
+        found = {
+            name: self.flows[name][start:end]
+            for name in (f"{provider}:{station}" for station in stations)
+            if name in self.flows
+        }
+        return found, None
+
+
+@pytest.fixture
+def agency(monkeypatch):
+    days = pd.date_range("2000-01-01", "2009-12-31")
+    agency = Agency({name: pd.Series(1.0, days) for name in ("one:a", "one:b", "two:c")})
+    monkeypatch.setattr(loading, "_ask", agency)
+    monkeypatch.setattr(loading, "_memory", {})
+    monkeypatch.setattr(loading, "_dates", lambda names: {})
+    return agency
+
+
+def test_flows_of_several_agencies_in_one_table(agency):
+    names = ["one:a", "two:c", "one:b", "one:nothing"]
+    flows, problems = loading.flows(names, day("2005-01-01"), day("2010-12-31"), progress=False)
+    assert list(flows) == ["one:a", "two:c", "one:b"]
+    assert flows.index.equals(pd.date_range("2005-01-01", "2010-12-31", name="date"))
+    assert flows["one:a"].count() == 5 * 365 + 1
+    assert problems == {}
+    assert len(agency.asked) == 2
+
+
+def test_a_flow_is_only_loaded_once(agency):
+    names = ["one:a", "one:nothing"]
+    loading.flows(names, day("2001-01-01"), day("2008-12-31"), progress=False)
+    again, _ = loading.flows(names, day("2002-01-01"), day("2002-12-31"), progress=False)
+    assert again["one:a"].count() == 365
+    assert len(agency.asked) == 1
+    loading.flows([*names, "one:b"], day("2002-01-01"), day("2002-12-31"), progress=False)
+    assert agency.asked[-1][1] == ("b",)
+    loading.flows(names, day("2000-01-01"), day("2002-12-31"), progress=False)
+    assert len(agency.asked) == 3
+
+
+def test_an_agency_that_does_not_answer_does_not_stop_the_others(agency):
+    names = ["broken:x", "large:y", "one:a"]
+    flows, problems = loading.flows(names, day("2005-01-01"), day("2005-12-31"), progress=False)
+    assert list(flows) == ["one:a"]
+    assert "the line is dead" in problems["broken"]
+    assert "one large file" in problems["large"]
+    # Next time it may answer.
+    loading.flows(["broken:x"], day("2005-01-01"), day("2005-12-31"), progress=False)
+    assert agency.asked[-1][0] == "broken"
+
+
+def test_an_agency_that_wants_a_key(rivretrieve, monkeypatch):
+    monkeypatch.delenv("NVE_API_KEY", raising=False)
+    monkeypatch.chdir("/")
+    flows, problem = loading._ask("no_nve", ["12.70.0"], day("2020-01-01"), day("2020-01-31"))
+    assert flows == {}
+    assert "NVE_API_KEY" in problem
+
+
+def test_an_agency_with_one_large_file(rivretrieve, monkeypatch, tmp_path):
+    monkeypatch.setenv("RIVRETRIEVE_CACHE_DIR", str(tmp_path))
+    flows, problem = loading._ask("ca_eccc", ["05OE001"], day("2020-01-01"), day("2020-01-31"))
+    assert flows == {}
+    assert 'rivretrieve.download("ca_eccc")' in problem
+
+
+@pytest.mark.network
+def test_the_thames(rivretrieve, monkeypatch):
+    monkeypatch.setattr(loading, "_memory", {})
+    names = ["uk_nrfa:39001"]
+    flows, problems = loading.flows(names, day("2019-01-01"), day("2020-12-31"), progress=False)
+    assert problems == {}
+    assert flows["uk_nrfa:39001"].count() == 731
+    assert 40 < flows["uk_nrfa:39001"].mean() < 120
+
+
+@pytest.mark.network
+def test_the_loire(rivretrieve, monkeypatch):
+    monkeypatch.setattr(loading, "_memory", {})
+    names = ["fr_hubeau:K418001010"]
+    flows, _ = loading.flows(names, day("2000-01-01"), day("2012-12-31"), progress=False)
+    assert flows[names[0]].count() > 4000
