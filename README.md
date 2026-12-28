@@ -199,7 +199,7 @@ This is the typical day at the middle one of the gauges. After the gauge had clo
 `low` and `high` on 90% of the days.
 
 - **It knows how sure it is.** Where `error` said less than 10%, it was 7%. Where it said more than 30%, it was 41%.
-- **The larger the river, the better:** 21% where less than 100 km² of land drain to the gauge, and 9% above 1,000 km².
+- **The larger the river, the better:** 21% where up to 100 km² of land drain to the gauge, and 9% above 1,000 km².
 - **At 10 gauges nobody could help**, and the days stayed empty. Most of them are canals, or lie at a
   dam or a power station.
 - **For a single missing day**, a straight line is nearly as good: 4% off, and regauge 3%.

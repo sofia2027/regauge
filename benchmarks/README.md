@@ -53,7 +53,7 @@ flow on 87% of the days.
 
 | regauge expected | gauges | really off by |
 |---|---|---|
-| less than 10% | 35 | 7% |
+| up to 10% | 35 | 7% |
 | 10 to 20% | 61 | 14% |
 | 20 to 30% | 30 | 23% |
 | more than 30% | 34 | 41% |
@@ -62,7 +62,7 @@ flow on 87% of the days.
 
 | land that drains to the gauge | gauges | off by |
 |---|---|---|
-| less than 100 km² | 28 | 21% |
+| up to 100 km² | 28 | 21% |
 | 100 to 1,000 km² | 67 | 15% |
 | 1,000 to 10,000 km² | 20 | 9% |
 | more than 10,000 km² | 5 | 4% |
