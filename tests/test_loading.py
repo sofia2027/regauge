@@ -37,17 +37,28 @@ def test_some_lists_say_when_a_gauge_was_open(rivretrieve):
     assert british.opened.notna().all()
     assert british.closed.notna().sum() > 300
     assert gauges.loc["fr_hubeau:K250601001"].closed == day("1984-01-01")
-    assert pd.isna(gauges.loc["usgs_nwis:04216418"].opened)
+    assert pd.isna(gauges.loc["ch_foen:2289"].opened)
 
 
-def test_only_dutch_places_that_measure_the_flow(rivretrieve):
-    # RivRetrieve lists 689 places. Nearly all of them only measure the water level.
-    dutch = loading.gauges().query("provider_id == 'nl_rws'")
-    assert set(loading._DUTCH) == set(dutch.station_id)
-    assert 25 < len(dutch) < 50
-    assert dutch.loc["nl_rws:tiel.waal"].opened == day("1989-01-01")
-    assert pd.isna(dutch.loc["nl_rws:tiel.waal"].closed)
-    assert dutch.loc["nl_rws:wilhelminabrug"].closed == day("1983-12-31")
+def test_the_years_of_the_other_lists_are_in_our_own_table(rivretrieve):
+    gauges = loading.gauges()
+    assert gauges.loc["nl_rws:tiel.waal"].opened == day("1989-01-01")
+    assert pd.isna(gauges.loc["nl_rws:tiel.waal"].closed)
+    assert gauges.loc["nl_rws:wilhelminabrug"].closed == day("1983-12-31")
+    american = gauges[gauges.provider_id == "usgs_nwis"]
+    assert american.opened.notna().mean() > 0.99
+    assert 0.3 < american.closed.notna().mean() < 0.8
+
+
+def test_gauges_that_never_measured_a_flow_are_not_listed(rivretrieve):
+    number = loading.gauges().provider_id.value_counts()
+    # Of the 689 places in the Dutch list, nearly all only measure the water level.
+    assert 25 < number["nl_rws"] < 50
+    # The Australian list also has groundwater bores, and the Finnish one lakes.
+    assert 5_000 < number["au_bom"] < 6_500
+    assert 500 < number["fi_syke"] < 1_000
+    # Bulgaria publishes the flow at eight in the morning, not the average of the day.
+    assert "bg_nimh" not in number
 
 
 # --- which flow ---
@@ -124,6 +135,16 @@ def test_france_is_asked_for_fifty_years_at_a_time():
     ]
 
 
+def test_australia_is_asked_for_a_few_gauges_and_years_at_a_time():
+    # With six gauges and sixty years, its service fails.
+    stations = list("abcdef")
+    questions = loading._questions("au_bom", stations, range(1960, 2021), {})
+    assert len(questions) == 2
+    assert questions[0][2] == questions[0][1] + pd.DateOffset(years=40) - pd.Timedelta(days=1)
+    assert len(loading._questions("au_bom", stations, range(2000, 2021), {})) == 1
+    assert len(loading._questions("au_bom", ["a"], range(1900, 2021), {})) == 1
+
+
 def test_years_in_which_a_gauge_was_not_open_are_not_asked_for():
     dates = {
         "a": (day("2001-07-01"), day("2004-03-01")),
@@ -186,6 +207,16 @@ def test_only_what_was_wanted_and_the_longest_of_it():
     flows = loading._by_gauge("some", answer(polars, rows), {("a", "mean"), ("b", "mean")})
     assert list(flows) == ["some:a"]
     assert flows["some:a"].tolist() == [2.0] * 4
+
+
+def test_more_water_than_any_river_has():
+    # The Dutch agency writes this for a missing value.
+    polars = pytest.importorskip("polars")
+    days = [dt.datetime(2020, 1, 1) + dt.timedelta(days=i) for i in range(3)]
+    flow = [250_000.0, 999_999_999.0, 3.0]
+    rows = [("a", "mean", "x", day, value, "m3/s") for day, value in zip(days, flow)]
+    flows = loading._by_gauge("some", answer(polars, rows), {("a", "mean")})
+    assert flows["some:a"].tolist() == [250_000.0, 3.0]
 
 
 def test_an_answer_without_anything_that_was_wanted():

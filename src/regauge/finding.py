@@ -54,6 +54,9 @@ def gauges(text: str | None = None, *, near: tuple[float, float] | None = None) 
 
     ``text`` is part of a name, a river or an id. ``near=(latitude, longitude)`` puts the closest
     gauges first and tells how many ``km`` away they are.
+
+    ``opened`` and ``closed`` are years. Without ``closed``, the gauge still measures, or did so
+    until a few years ago. Without both, regauge doesn't know.
     """
     table = loading.gauges()
     if text is not None:
@@ -66,6 +69,8 @@ def gauges(text: str | None = None, *, near: tuple[float, float] | None = None) 
             "latitude": table.latitude.to_numpy(),
             "longitude": table.longitude.to_numpy(),
             "area_km2": table.drainage_area_km2.to_numpy(),
+            "opened": table.opened.dt.year.astype("Int64").array,
+            "closed": table.closed.dt.year.astype("Int64").array,
         }
     )
     if near is not None:

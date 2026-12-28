@@ -247,7 +247,8 @@ def test_a_gauge_whose_agency_leaves_out_its_land(monkeypatch):
 def test_looking_up_the_id_of_a_gauge():
     found = rg.gauges("close")
     assert found.gauge.tolist() == ["one:close"]
-    assert list(found) == ["gauge", "name", "river", "latitude", "longitude", "area_km2"]
+    place = ["latitude", "longitude", "area_km2"]
+    assert list(found) == ["gauge", "name", "river", *place, "opened", "closed"]
     assert rg.gauges("ONE:be").gauge.tolist() == ["one:below"]
     assert set(rg.gauges("main").gauge) == {
         "one:here",
@@ -258,6 +259,22 @@ def test_looking_up_the_id_of_a_gauge():
     }
     assert len(rg.gauges()) == 8
     assert rg.gauges("nothing like that").empty
+
+
+def test_the_years_in_which_a_gauge_opened_and_closed(monkeypatch):
+    table = world.gauges()
+    table.loc["one:close", ["opened", "closed"]] = (
+        pd.Timestamp("1961-03-01"),
+        pd.Timestamp("1994-12-31"),
+    )
+    table.loc["one:below", "opened"] = pd.Timestamp("1980-01-01")
+    monkeypatch.setattr(finding.loading, "gauges", lambda: table)
+    found = rg.gauges().set_index("gauge")
+    assert (found.opened["one:close"], found.closed["one:close"]) == (1961, 1994)
+    # Below, the gauge still measures. Of the others, nothing is known.
+    assert found.opened["one:below"] == 1980
+    assert pd.isna(found.closed["one:below"])
+    assert pd.isna(found.opened["one:here"])
 
 
 def test_the_gauges_near_a_place():

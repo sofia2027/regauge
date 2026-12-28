@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import cache
+from importlib import resources
 from operator import itemgetter
 
 import numpy as np
@@ -24,6 +25,8 @@ _TWICE = ("discharge_daily_mean_09hr",)
 _NOT_AVERAGE = ("minimum", "maximum")
 #: Values that nobody has checked yet. They only count on days without a checked one.
 _NOT_CHECKED = ("discharge_daily_mean_bruto", "discharge_daily_mean_realtime")
+#: The Amazon never had half as much, in m³/s. Some agencies write 999999999 for a missing value.
+_IMPOSSIBLE = 1_000_000
 #: Two pieces of a record are the same water if they differ less than this on most days.
 _SAME = 0.05
 #: How many years to ask for in one question. Hub'Eau answers in pages, and RivRetrieve 0.3.2 only
@@ -40,6 +43,9 @@ _YEARS_AT_ONCE = {
     "pe_senamhi": 1,
 }
 _ROWS_PER_PAGE = {"fr_hubeau": 20_000}
+#: Australia's service fails if one answer has more than about three hundred years of flow, all
+#: gauges counted together.
+_GAUGE_YEARS_AT_ONCE = {"au_bom": 240}
 #: Agencies that take a request for every month, year or ten years. Their flows begin later than
 #: 1800, and asking for all the years before would take minutes.
 FIRST_YEAR = {
@@ -54,46 +60,12 @@ FIRST_YEAR = {
     "pe_senamhi": 2010,
     "uk_ea": 1880,
 }
-#: These lists say when a gauge was opened and closed.
+#: This agency publishes the flow at eight in the morning, not the average of the day.
+_NO_AVERAGE = "bg_nimh"
+#: These lists say when a gauge was opened and closed. For some others, that is in years.csv.
 _OPEN = {
     "fr_hubeau": ("date_ouverture_station", "date_fermeture_station"),
     "uk_nrfa": ("opened", "closed"),
-}
-
-#: The Dutch places with a daily flow, and the first and the last year of it. RivRetrieve lists
-#: 689 places, but the others only measure the water level. From tools/dutch_gauges.py.
-_DUTCH: dict[str, tuple[int, int | None]] = {
-    "arnhem.nederrijn": (2024, None),
-    "blaarthem": (1980, 1982),
-    "bosscherveld.overlaat": (1989, 2011),
-    "bunde.kanaal": (1979, None),
-    "crevecoeur": (1962, 1982),
-    "delden.sluis.boven": (1971, 2009),
-    "driel.boven": (1989, None),
-    "eefde.sluis.boven": (1970, 2006),
-    "eijsden.grens": (1950, None),
-    "engelen": (1976, 1979),
-    "hagestein.boven": (1989, None),
-    "haghorst": (1981, 1984),
-    "hengelo.sluis.boven": (1970, 2009),
-    "katsberg.inlaat": (1977, 1989),
-    "lagewitsie": (1974, 1983),
-    "lith.sluis": (1981, 2018),
-    "lobith.bovenrijn.tolkamer": (1989, None),
-    "maasbracht": (1971, 1980),
-    "maastricht.borgharen.maas.beneden": (1975, None),
-    "maastricht.sintpieter": (1991, None),
-    "megen.maas": (2016, None),
-    "millingenaanderijn.pannerdensekop": (1989, None),
-    "olst": (1989, None),
-    "pannerden.pannerdenschkanaal": (1989, None),
-    "runkampen": (1976, 1984),
-    "smeermaas.zuidwillemsvaart": (1979, None),
-    "tiel.waal": (1989, None),
-    "venlo": (2016, None),
-    "weert.lozen": (1979, None),
-    "westervoort.ijsselkop": (1989, None),
-    "wilhelminabrug": (1974, 1983),
 }
 
 _UNKNOWN = pd.NaT, pd.NaT
@@ -129,17 +101,24 @@ def gauges() -> pd.DataFrame:
     table.index = pd.Index(table.provider_id + ":" + table.station_id, name="gauge")
     for column in ("opened", "closed"):
         table[column] = pd.Series(pd.NaT, table.index, dtype="datetime64[ns]")
-    for provider, sources in _OPEN.items():
-        found = rr.find(provider=provider, quantity="discharge", frequency="P1D", on_issue="ignore")
-        dates = rr.metadata(found, extra=list(sources))
-        names = [f"{provider}:{station}" for station in dates["station_id"].to_list()]
-        for column, source in zip(("opened", "closed"), sources):
-            days = [_listed(text, last=column == "closed") for text in dates[source].to_list()]
+
+    def write(names, **texts) -> None:
+        for column, dates in texts.items():
+            days = [_listed(text, last=column == "closed") for text in dates]
             table.loc[names, column] = pd.Series(days, names, dtype="datetime64[ns]")
-    for station, (first, last) in _DUTCH.items():
-        table.loc[f"nl_rws:{station}", "opened"] = tables.day(first)
-        table.loc[f"nl_rws:{station}", "closed"] = tables.day(last, last=True) if last else pd.NaT
-    return table[(table.provider_id != "nl_rws") | table.station_id.isin(_DUTCH)]
+
+    for provider, (opened, closed) in _OPEN.items():
+        found = rr.find(provider=provider, quantity="discharge", frequency="P1D", on_issue="ignore")
+        dates = rr.metadata(found, extra=[opened, closed])
+        names = [f"{provider}:{station}" for station in dates["station_id"].to_list()]
+        write(names, opened=dates[opened].to_list(), closed=dates[closed].to_list())
+    # Made by tools/years_of_flow.py. Without a first year, the gauge never measured a flow.
+    with resources.files(__package__).joinpath("years.csv").open(encoding="utf-8") as file:
+        years = pd.read_csv(file, index_col="gauge", dtype=str, keep_default_na=False)
+    years = years[years.index.isin(table.index)]
+    write(years.index, opened=years["first"], closed=years["last"])
+    never = years.index[years["first"] == ""]
+    return table[~table.index.isin(never) & (table.provider_id != _NO_AVERAGE)]
 
 
 @cache
@@ -246,6 +225,8 @@ def _questions(provider: str, stations: list[str], years: list[int], dates: dict
     """The gauges and periods to ask an agency for."""
     runs = _runs(years) if provider in _BY_THE_YEAR else [(years[0], years[-1])]
     at_once = _YEARS_AT_ONCE.get(provider)
+    if provider in _GAUGE_YEARS_AT_ONCE:
+        at_once = max(1, _GAUGE_YEARS_AT_ONCE[provider] // len(stations))
     questions = []
     for first, last in runs:
         # Water takes some days from one gauge to the next, so ask for some days more.
@@ -361,7 +342,7 @@ def _series(rr, provider: str, stations: list[str]) -> pd.DataFrame:
 
 def _by_gauge(provider: str, table, wanted: set[tuple[str, str]]) -> dict[str, pd.Series]:
     """One flow per gauge from the long table that RivRetrieve gives."""
-    table = table.filter((table["unit"] == "m3/s") & table["value"].is_not_null())
+    table = table.filter((table["unit"] == "m3/s") & (table["value"] < _IMPOSSIBLE))
     frame = pd.DataFrame(
         {
             "station": table["station_id"].to_list(),
