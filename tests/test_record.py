@@ -50,6 +50,13 @@ def test_long_names_are_shortened(record):
     assert "Mill  same gauge" in str(record)
 
 
+def test_one_day_is_one_day(river, broken):
+    broken["2005-03-02":"2005-03-20"] = river.here["2005-03-02":"2005-03-20"]
+    text = str(rg.fill(broken, river[["above"]]))
+    assert "        1 day estimated, typically" in text
+    assert text.endswith("above  1 day")
+
+
 def test_the_notes(record):
     record.notes = ["Something to know."]
     assert str(record).endswith("\n\nSomething to know.")

@@ -30,8 +30,13 @@ _OPEN = {
     "uk_nrfa": ("opened", "closed"),
 }
 
-#: What has been loaded since Python was started: from when to when, and the flow.
-_memory: dict[str, tuple[pd.Timestamp, pd.Timestamp, pd.Series]] = {}
+_UNKNOWN = pd.NaT, pd.NaT
+#: The more years these agencies are asked for, the longer they take. The others send whole
+#: records, or need as long for one year as for fifty.
+_BY_THE_YEAR = ("cz_chmi", "de_bayern", "usgs_nwis")
+
+#: What has been loaded since Python was started: which years, and the flow.
+_memory: dict[str, tuple[frozenset[int], pd.Series]] = {}
 
 
 @cache
@@ -65,34 +70,38 @@ def agency(provider: str) -> str:
     return " and ".join(one["name"] for one in creators if one["name"] != "RivRetrieve")
 
 
-def flows(names, start: pd.Timestamp, end: pd.Timestamp, *, progress: bool = True):
-    """The measured flow of some gauges in m³/s, as a table with one column per gauge that has any.
+def flows(names, years, *, progress: bool = True) -> tuple[pd.DataFrame, dict[str, str]]:
+    """The measured flow of some gauges in some years in m³/s.
 
-    Also gives a dict that says, by gauge, what went wrong.
+    Gives a table with one column per gauge that has any flow, and a dict that says, by gauge,
+    what went wrong.
     """
-    names = list(dict.fromkeys(names))
-    missing = [name for name in names if not _remembered(name, start, end)]
-    found, problems = _load(missing, start, end, progress)
+    names, years = list(dict.fromkeys(names)), sorted(set(years))
+    nothing = frozenset(), pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+    missing = [name for name in names if not _memory.get(name, nothing)[0].issuperset(years)]
+    found, problems = _load(missing, years, progress)
     for name in missing:
-        flow = found.get(name, pd.Series(dtype=float, index=pd.DatetimeIndex([])))
+        before, flow = _memory.get(name, nothing)
+        found[name] = _join([flow, *found.get(name, [])])
         if name not in problems:
-            _memory[name] = start, end, flow
-        found[name] = flow
-    calendar = pd.date_range(start, end, name="date")
+            _memory[name] = before | set(years), found[name]
+    calendar = pd.date_range(f"{years[0]}-01-01", f"{years[-1]}-12-31", name="date")
     table = {}
     for name in names:
-        flow = found[name] if name in found else _memory[name][2]
+        flow = found[name] if name in found else _memory[name][1]
         flow = flow.reindex(calendar)
         if flow.notna().any():
             table[name] = flow
     return pd.DataFrame(table, index=calendar), problems
 
 
-def _remembered(name: str, start: pd.Timestamp, end: pd.Timestamp) -> bool:
-    return name in _memory and _memory[name][0] <= start and _memory[name][1] >= end
+def _join(parts: list[pd.Series]) -> pd.Series:
+    parts = [part for part in parts if len(part)] or parts[:1]
+    flow = pd.concat(parts).sort_index()
+    return flow[~flow.index.duplicated()]
 
 
-def _load(names: list[str], start, end, progress: bool) -> tuple[dict, dict]:
+def _load(names: list[str], years: list[int], progress: bool) -> tuple[dict, dict]:
     """Ask the agencies, several at a time. RivRetrieve knows how much each of them can take."""
     stations: dict[str, list[str]] = {}
     for name in names:
@@ -101,7 +110,7 @@ def _load(names: list[str], start, end, progress: bool) -> tuple[dict, dict]:
     questions = [
         (provider, *question)
         for provider, asked in stations.items()
-        for question in _questions(provider, asked, start, end, _dates(provider, asked))
+        for question in _questions(provider, asked, years, _dates(provider, asked))
     ]
     parts: dict[str, list[pd.Series]] = {}
     problems: dict[str, str] = {}
@@ -128,8 +137,7 @@ def _load(names: list[str], start, end, progress: bool) -> tuple[dict, dict]:
     finally:
         bar.close()
         pool.shutdown(wait=False, cancel_futures=True)
-    joined = {name: pd.concat(flows).sort_index() for name, flows in parts.items()}
-    return {name: flow[~flow.index.duplicated()] for name, flow in joined.items()}, problems
+    return parts, problems
 
 
 def _dates(provider: str, stations: list[str]) -> dict:
@@ -138,30 +146,41 @@ def _dates(provider: str, stations: list[str]) -> dict:
     return dict(zip(stations, zip(table.opened, table.closed)))
 
 
-def _questions(provider: str, stations: list[str], start, end, dates: dict) -> list[tuple]:
+def _questions(provider: str, stations: list[str], years: list[int], dates: dict) -> list[tuple]:
     """The gauges and periods to ask an agency for."""
-    years = _YEARS_AT_ONCE.get(provider)
-    if years is None:
-        return [(stations, start, end)]
-    spare, periods = pd.DateOffset(years=1), {}
-    for station in stations:
-        opened, closed = dates.get(station, (pd.NaT, pd.NaT))
-        first = start if pd.isna(opened) else max(start, opened - spare)
-        last = end if pd.isna(closed) else min(end, closed + spare)
-        if first <= last:
-            periods[station] = first, last
-    if not periods:
-        return []
-    first, last = (
-        min(first for first, _ in periods.values()),
-        max(end for _, end in periods.values()),
-    )
+    runs = _runs(years) if provider in _BY_THE_YEAR else [(years[0], years[-1])]
+    at_once = pd.DateOffset(years=_YEARS_AT_ONCE.get(provider, 1000))
     questions = []
-    while first <= last:
-        until = min(first + pd.DateOffset(years=years) - pd.Timedelta(days=1), last)
-        questions.append((list(periods), first, until))
-        first = until + pd.Timedelta(days=1)
+    for first, last in runs:
+        # Water takes some days from one gauge to the next, so ask for some days more.
+        start = pd.Timestamp(first, 1, 1) - pd.Timedelta(days=10)
+        end = min(pd.Timestamp(last, 12, 31) + pd.Timedelta(days=10), tables.today())
+        periods = {
+            station: _open(*dates.get(station, _UNKNOWN), start, end) for station in stations
+        }
+        periods = {station: period for station, period in periods.items() if period[0] <= period[1]}
+        if not periods:
+            continue
+        start = min(start for start, _ in periods.values())
+        end = max(end for _, end in periods.values())
+        while start <= end:
+            until = min(start + at_once - pd.Timedelta(days=1), end)
+            questions.append((list(periods), start, until))
+            start = until + pd.Timedelta(days=1)
     return questions
+
+
+def _runs(years: list[int]) -> list[tuple[int, int]]:
+    """Years that follow each other. One or two that are not needed don't break the row."""
+    breaks = [i for i in range(1, len(years)) if years[i] - years[i - 1] > 3]
+    return [(years[i], years[j - 1]) for i, j in zip([0, *breaks], [*breaks, len(years)])]
+
+
+def _open(opened, closed, start, end) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """The part of a period in which a gauge was open, and a year more: the lists aren't exact."""
+    spare = pd.DateOffset(years=1)
+    start = start if pd.isna(opened) else max(start, opened - spare)
+    return start, end if pd.isna(closed) else min(end, closed + spare)
 
 
 def _ask(provider: str, stations: list[str], start, end) -> tuple[dict, dict]:

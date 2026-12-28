@@ -52,11 +52,12 @@ class Record:
         lines = [title] if title else []
         lines += [f"{self.days.index[0]:%Y-%m-%d} to {self.days.index[-1]:%Y-%m-%d}", ""]
         if measured:
-            lines.append(f"{measured:9,} days measured")
+            lines.append(f"{_days(measured, 9)} measured")
         if estimated:
-            lines.append(f"{estimated:9,} days estimated, typically {_percent(self.error)} off")
+            off = _percent(self.error)
+            lines.append(f"{_days(estimated, 9)} estimated, typically {off} off")
         if missing:
-            lines.append(f"{missing:9,} days still empty, because no gauge can help there")
+            lines.append(f"{_days(missing, 9)} still empty, because no gauge can help there")
         if not estimated and not missing:
             lines += ["", "No day is missing."]
         if self.test:
@@ -149,6 +150,10 @@ def _test(days: pd.DataFrame) -> dict | None:
     }
 
 
+def _days(number: int, width: int = 0) -> str:
+    return f"{number:{width},} day{'' if number == 1 else 's'}"
+
+
 def _percent(error: float) -> str:
     return "less than 1%" if error < 0.5 else f"{error:.0f}%"
 
@@ -164,7 +169,7 @@ def _listing(used: pd.DataFrame, most: int = 8) -> list[str]:
     if "name" in shown:
         columns.append(shown["name"].map(_short))
         columns.append(shown["where"].astype(str))
-    columns.append(shown.days.map("{:,} days".format))
+    columns.append(shown.days.map(_days))
     widths = [column.str.len().max() for column in columns]
     lines = []
     for row in zip(*columns):

@@ -5,7 +5,7 @@ import datetime as dt
 import pandas as pd
 import pytest
 
-from regauge import loading
+from regauge import loading, tables
 
 
 @pytest.fixture
@@ -69,16 +69,29 @@ def test_a_flow_whose_kind_is_unknown_is_better_than_none(rivretrieve):
 
 
 def test_one_question_for_all_gauges_of_an_agency():
-    asked = loading._questions("uk_nrfa", ["a", "b"], day("1950-01-01"), day("2020-12-31"), {})
-    assert asked == [(["a", "b"], day("1950-01-01"), day("2020-12-31"))]
+    asked = loading._questions("uk_nrfa", ["a", "b"], [1950, 1951, 2020], {})
+    # Ten days more at both ends, because water takes some days to the next gauge.
+    assert asked == [(["a", "b"], day("1949-12-22"), day("2021-01-10"))]
+
+
+def test_agencies_that_take_long_are_asked_for_the_years_that_are_needed():
+    asked = loading._questions("usgs_nwis", ["a", "b"], [1950, 1951, 1953, 2020], {})
+    assert asked == [
+        (["a", "b"], day("1949-12-22"), day("1954-01-10")),
+        (["a", "b"], day("2019-12-22"), day("2021-01-10")),
+    ]
+
+
+def test_nobody_is_asked_for_the_future(monkeypatch):
+    monkeypatch.setattr(tables, "today", lambda: day("2020-05-17"))
+    assert loading._questions("uk_nrfa", ["a"], [2020], {})[0][2] == day("2020-05-17")
 
 
 def test_france_is_asked_for_fifty_years_at_a_time():
-    dates = {"a": (pd.NaT, pd.NaT), "b": (pd.NaT, pd.NaT)}
-    asked = loading._questions("fr_hubeau", ["a", "b"], day("1950-06-01"), day("2020-12-31"), dates)
+    asked = loading._questions("fr_hubeau", ["a", "b"], [1950, 2020], {})
     assert asked == [
-        (["a", "b"], day("1950-06-01"), day("2000-05-31")),
-        (["a", "b"], day("2000-06-01"), day("2020-12-31")),
+        (["a", "b"], day("1949-12-22"), day("1999-12-21")),
+        (["a", "b"], day("1999-12-22"), day("2021-01-10")),
     ]
 
 
@@ -87,10 +100,10 @@ def test_years_in_which_a_gauge_was_not_open_are_not_asked_for():
         "a": (day("2001-07-01"), day("2004-03-01")),
         "b": (day("1960-01-01"), day("1970-01-01")),
     }
-    asked = loading._questions("fr_hubeau", ["a", "b"], day("1990-01-01"), day("2020-12-31"), dates)
+    asked = loading._questions("fr_hubeau", ["a", "b"], [1990, 2020], dates)
     # A year more at both ends, in case the list is not exact.
     assert asked == [(["a"], day("2000-07-01"), day("2005-03-01"))]
-    assert loading._questions("fr_hubeau", ["b"], day("1990-01-01"), day("2020-12-31"), dates) == []
+    assert loading._questions("fr_hubeau", ["b"], [1990, 2020], dates) == []
 
 
 # --- what comes back ---
@@ -164,7 +177,7 @@ def agency(monkeypatch):
 
 def test_flows_of_several_agencies_in_one_table(agency):
     names = ["one:a", "two:c", "one:b", "one:nothing"]
-    flows, problems = loading.flows(names, day("2005-01-01"), day("2010-12-31"), progress=False)
+    flows, problems = loading.flows(names, range(2005, 2011), progress=False)
     assert list(flows) == ["one:a", "two:c", "one:b"]
     assert flows.index.equals(pd.date_range("2005-01-01", "2010-12-31", name="date"))
     assert flows["one:a"].count() == 5 * 365 + 1
@@ -174,34 +187,37 @@ def test_flows_of_several_agencies_in_one_table(agency):
 
 def test_a_flow_is_only_loaded_once(agency):
     names = ["one:a", "one:nothing"]
-    loading.flows(names, day("2001-01-01"), day("2008-12-31"), progress=False)
-    again, _ = loading.flows(names, day("2002-01-01"), day("2002-12-31"), progress=False)
+    loading.flows(names, range(2001, 2009), progress=False)
+    again, _ = loading.flows(names, [2002], progress=False)
     assert again["one:a"].count() == 365
     assert len(agency.asked) == 1
-    loading.flows([*names, "one:b"], day("2002-01-01"), day("2002-12-31"), progress=False)
+    loading.flows([*names, "one:b"], [2002], progress=False)
     assert agency.asked[-1][1] == ("b",)
-    loading.flows(names, day("2000-01-01"), day("2002-12-31"), progress=False)
+    more, _ = loading.flows(names, [2000, 2001], progress=False)
+    assert len(agency.asked) == 3
+    assert more["one:a"].count() == 366 + 365
+    loading.flows(names, range(2000, 2009), progress=False)
     assert len(agency.asked) == 3
 
 
 def test_an_agency_that_does_not_answer_does_not_stop_the_others(agency):
     names = ["broken:x", "large:y", "one:a"]
-    flows, problems = loading.flows(names, day("2005-01-01"), day("2005-12-31"), progress=False)
+    flows, problems = loading.flows(names, [2005], progress=False)
     assert list(flows) == ["one:a"]
     assert set(problems) == {"broken:x", "large:y"}
     assert "the line is dead" in problems["broken:x"]
     assert "one large file" in problems["large:y"]
     # Next time it may answer.
-    loading.flows(["broken:x"], day("2005-01-01"), day("2005-12-31"), progress=False)
+    loading.flows(["broken:x"], [2005], progress=False)
     assert agency.asked[-1][0] == "broken"
 
 
 def test_a_part_of_a_flow_is_not_taken_for_all_of_it(agency):
     names = ["one:half", "one:a"]
-    flows, problems = loading.flows(names, day("2005-01-01"), day("2005-12-31"), progress=False)
+    flows, problems = loading.flows(names, [2005], progress=False)
     assert problems == {"one:half": "This is only a part."}
     assert list(flows) == names
-    loading.flows(names, day("2005-01-01"), day("2005-12-31"), progress=False)
+    loading.flows(names, [2005], progress=False)
     assert agency.asked[-1][1] == ("half",)
 
 
@@ -233,13 +249,18 @@ def test_an_agency_with_one_large_file(rivretrieve, monkeypatch, tmp_path):
 )
 def test_real_flows(rivretrieve, monkeypatch, gauge, lowest, highest):
     monkeypatch.setattr(loading, "_memory", {})
-    flows, problems = loading.flows([gauge], day("2008-01-01"), day("2018-12-31"), progress=False)
+    flows, problems = loading.flows([gauge], range(2008, 2019), progress=False)
     assert problems == {}
     assert flows[gauge].count() > 3650
     assert lowest < flows[gauge].mean() < highest
-    # The first day that was asked for has to be there, also where the day begins the evening
-    # before by the clock of the answer.
     assert flows[gauge].first_valid_index() == day("2008-01-01")
+
+
+@pytest.mark.network
+def test_the_first_day_of_a_period_is_there(rivretrieve):
+    # The Swiss day begins the evening before, by the clock of the answer.
+    flows, _ = loading._ask("ch_foen", ["2289"], day("2008-01-01"), day("2008-01-31"))
+    assert flows["ch_foen:2289"].index.min() <= day("2008-01-01")
 
 
 def test_the_name_of_an_agency(rivretrieve):

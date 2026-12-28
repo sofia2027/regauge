@@ -16,18 +16,18 @@ class Agencies:
     def __init__(self, flows):
         self.flows, self.problems, self.asked = flows, {}, []
 
-    def __call__(self, names, start, end, *, progress=True):
-        self.asked.append((list(names), start, end))
-        calendar = pd.date_range(start, end, name="date")
-        flows = {name: self.flows[name].reindex(calendar) for name in names if name in self.flows}
-        flows = {name: flow for name, flow in flows.items() if flow.notna().any()}
-        problems = {name: self.problems[name] for name in names if name in self.problems}
-        return pd.DataFrame(flows, index=calendar), problems
+    def __call__(self, names, years, *, progress=True):
+        years = sorted(years)
+        self.asked.append((list(names), years))
+        calendar = pd.date_range(f"{years[0]}-01-01", f"{years[-1]}-12-31", name="date")
+        table = pd.DataFrame({n: self.flows[n] for n in names if n in self.flows}, index=calendar)
+        table = table[calendar.year.isin(years)].reindex(calendar).dropna(axis=1, how="all")
+        return table, {name: self.problems[name] for name in names if name in self.problems}
 
     @property
     def helpers(self):
         """Every gauge that was asked for after the first question."""
-        return [name for names, *_ in self.asked[1:] for name in names]
+        return [name for names, _ in self.asked[1:] for name in names]
 
 
 @pytest.fixture
@@ -125,10 +125,12 @@ def test_gauges_that_must_not_help(agencies):
 def test_only_the_years_that_are_needed_are_loaded(agencies, monkeypatch):
     monkeypatch.setattr(completing, "YEARS_TO_LEARN", 4)
     rg.complete("one:here")
-    names, start, end = agencies.asked[1]
-    # The hole is in March 2005, and four years of measured days are close enough around it.
-    assert start >= pd.Timestamp("2003-01-01")
-    assert end <= pd.Timestamp("2007-06-01")
+    # The hole is in 2005, and the years around it are the best ones to learn from.
+    assert agencies.asked[1][1] == [2003, 2004, 2005, 2006, 2007]
+    agencies.asked.clear()
+    # The gauge closed at the end of 2008. So 2008 is a good year to learn from as well.
+    rg.complete("one:here", start="2001", end="2011")
+    assert agencies.asked[1][1] == [2003, 2004, 2005, 2006, 2008, 2009, 2010, 2011]
 
 
 def test_a_gauge_that_was_closed_at_the_time_is_not_asked(agencies, monkeypatch):
@@ -146,7 +148,7 @@ def test_no_more_gauges_are_loaded_than_it_takes(agencies, monkeypatch):
     monkeypatch.setattr(completing, "ENOUGH", 2)
     rg.complete("one:here")
     # "two:here" and "one:side" have no flow, so two at a time it takes two times.
-    assert [len(names) for names, *_ in agencies.asked] == [1, 2, 2]
+    assert [len(names) for names, _ in agencies.asked] == [1, 2, 2]
 
 
 def test_a_gauge_whose_agency_does_not_answer(agencies):

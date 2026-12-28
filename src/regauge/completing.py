@@ -38,10 +38,10 @@ def complete(
     """
     here = finding.look_up(gauge)
     today = tables.today()
-    first = pd.Timestamp(loading.FIRST_YEAR.get(here.provider_id, 1800), 1, 1)
+    first = loading.FIRST_YEAR.get(here.provider_id, 1800)
     if start is not None:
-        first = min(first, tables.day(start))
-    flow, problems = loading.flows([gauge], first, today, progress=progress)
+        first = min(first, tables.day(start).year)
+    flow, problems = loading.flows([gauge], range(first, today.year + 1), progress=progress)
     if gauge in problems:
         raise RuntimeError(f"The record of {gauge} can't be loaded: {problems[gauge]}")
     if gauge not in flow:
@@ -102,7 +102,8 @@ def at(
     def enough(flows: pd.DataFrame) -> bool:
         return (flows.notna().sum(axis=1) >= ENOUGH).mean() > 0.9
 
-    flows, notes = _load(order, first, last, enough, progress)
+    flows, notes = _load(order, range(first.year, last.year + 1), enough, progress)
+    flows = flows.reindex(days)
     for name in about.gauge[(about["where"] == "same place") & about.gauge.isin(flows.columns)]:
         notes.append(f"{name} measures right there: see regauge.complete({name!r}).")
     if place.sure == "low":
@@ -129,35 +130,38 @@ def at(
 def _helpers_of(asked: filling.Asked, about: pd.DataFrame, progress: bool):
     """The flow of the gauges that can help on the wanted days, and what to tell the user."""
     calendar = asked.flow.index
-    measured = asked.flow.notna().to_numpy() & ~asked.hidden
-    wanted, known = np.flatnonzero(asked.wanted), np.flatnonzero(measured)
-    # The measured days that are closest to the wanted ones are the best to learn from.
-    away = np.maximum(wanted[0] - known, known - wanted[-1]).clip(min=0)
-    near = known[np.argsort(away, kind="stable")[: round(YEARS_TO_LEARN * 365.25)]]
-    # Water takes some days from one gauge to the next, so it needs a little more at both ends.
-    first = max(min(wanted[0], near.min()) - 10, 0)
-    last = min(max(wanted[-1], near.max()) + 10, len(calendar) - 1)
-    known = known[(known >= first) & (known <= last)]
-    could = _open(about, calendar[wanted]) & _open(about, calendar[known], estimating.LEAST_DAYS)
+    wanted, known = calendar[asked.wanted], calendar[asked.flow.notna() & ~asked.hidden]
+    years = _years(wanted, known)
+    known = known[known.year.isin(years)]
+    could = _open(about, wanted) & _open(about, known, estimating.LEAST_DAYS)
 
     def enough(flows: pd.DataFrame) -> bool:
         there = flows.notna()
-        teachers = there.columns[there.loc[calendar[known]].sum() >= estimating.LEAST_DAYS]
-        return (there.loc[calendar[wanted], teachers].sum(axis=1) >= ENOUGH).mean() > 0.9
+        teachers = there.columns[there.loc[known].sum() >= estimating.LEAST_DAYS]
+        return (there.loc[wanted, teachers].sum(axis=1) >= ENOUGH).mean() > 0.9
 
-    order = about.gauge[could].tolist()
-    return _load(order, calendar[first], calendar[last], enough, progress)
+    return _load(about.gauge[could].tolist(), years, enough, progress)
 
 
-def _load(order: list[str], first, last, enough, progress: bool) -> tuple[pd.DataFrame, list[str]]:
+def _years(wanted: pd.DatetimeIndex, known: pd.DatetimeIndex) -> list[int]:
+    """The years with wanted days, and the ones closest to them to learn from."""
+    needed = np.unique(wanted.year)
+    days = known.year.value_counts().sort_index()
+    away = [np.abs(needed - year).min() for year in days.index]
+    days = days.iloc[np.argsort(away, kind="stable")]
+    before = days.cumsum() - days
+    learn = days.index[before < YEARS_TO_LEARN * 365]
+    return sorted({*needed.tolist(), *learn.tolist()})
+
+
+def _load(order: list[str], years, enough, progress: bool) -> tuple[pd.DataFrame, list[str]]:
     """Load gauges, the most promising first, until there are enough."""
-    flows = pd.DataFrame(index=pd.date_range(first, last, name="date"))
-    problems: dict[str, str] = {}
+    flows, problems = None, {}
     order = order[:MOST]
     while order:
         batch, order = order[:AT_A_TIME], order[AT_A_TIME:]
-        found, wrong = loading.flows(batch, first, last, progress=progress)
-        flows = flows.join(found)
+        found, wrong = loading.flows(batch, years, progress=progress)
+        flows = found if flows is None else flows.join(found)
         problems |= wrong
         if enough(flows):
             break
@@ -168,7 +172,7 @@ def _load(order: list[str], first, last, enough, progress: bool) -> tuple[pd.Dat
     for problem in dict.fromkeys(problems.values()):
         without = [name for name in problems if problems[name] == problem]
         notes.append(f"Without {_and(without)}: {problem}")
-    return flows, notes
+    return pd.DataFrame() if flows is None else flows, notes
 
 
 def _open(about: pd.DataFrame, days: pd.DatetimeIndex, least: int = 1) -> np.ndarray:
