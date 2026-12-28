@@ -226,6 +226,24 @@ def test_a_place_right_at_a_gauge(agencies):
     assert size.std() < 0.02
 
 
+def test_a_canal_next_to_the_river_is_left_out(agencies):
+    # The list of gauges doesn't tell, but there is far too little water in it for the river.
+    agencies.flows["one:here"] = agencies.flows["one:here"] / 20
+    record = rg.at(0.0, 20 * world.KM, start="2003", end="2006")
+    assert set(record.helpers.gauge) == {"one:above", "one:below", "one:close"}
+    assert len(record.notes) == 1
+    assert "one:here" in record.notes[0] and "too little or too much water" in record.notes[0]
+
+
+def test_nobody_is_left_out_where_the_map_is_wrong_about_everybody(agencies):
+    del agencies.flows["one:close"]  # The map knows no flow there, so it always stays.
+    agencies.flows = {name: flow / 50 for name, flow in agencies.flows.items()}
+    record = rg.at(0.0, 20 * world.KM, start="2003", end="2006")
+    assert (record.days.kind == "estimated").all()
+    assert set(record.helpers.gauge) == {"one:above", "one:below", "one:here"}
+    assert record.notes == []
+
+
 def test_a_place_far_from_any_river(agencies):
     with pytest.raises(ValueError, match="not on a river"):
         rg.at(2.0, 0.5)

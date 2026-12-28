@@ -120,7 +120,8 @@ def for_place(lat, lon, area_km2, river) -> tuple[pd.Series, pd.DataFrame]:
     """A place on a river, and the gauges that can help it, the most promising first.
 
     The ``note`` of the place tells the user if it may be on the wrong river. ``larger`` tells
-    how many times more water there is at the place than at each gauge.
+    how many times more water there is at the place than at each gauge, and ``usual`` the average
+    flow in m³/s that the map has for each gauge.
     """
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise ValueError(
@@ -147,7 +148,8 @@ def for_place(lat, lon, area_km2, river) -> tuple[pd.Series, pd.DataFrame]:
         raise ValueError(f"The place {lat}, {lon} is not on a river of the map: {place.note}")
     helpers = _helpers(placed, "place:here").replace({"where": {"same gauge": "same place"}})
     size = _average_flow(placed, pieces)
-    larger = size["place:here"] / size.reindex(helpers.gauge)
+    helpers["usual"] = size.reindex(helpers.gauge).to_numpy()
+    larger = size["place:here"] / helpers.usual
     # Where the map knows no flow, as in a desert, the land has to do.
     land = place.drains_km2 / helpers.drains_km2.to_numpy()
     helpers["larger"] = np.where(np.isfinite(larger) & (larger > 0), larger, land)

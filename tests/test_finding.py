@@ -103,9 +103,9 @@ def test_a_place_without_a_gauge():
 def test_the_size_of_a_place_comes_from_the_flow_on_the_map():
     here, helpers = finding.for_place(0.0, 20 * world.KM, None, None)
     larger = helpers.set_index("gauge").larger
-    # The map has 0.01 m³/s for each km² here and 0.02 on the side river.
+    # The map has 0.002 m³/s for each km² here and 0.004 on the side river.
     assert larger["one:below"] == pytest.approx(9_900 / 10_000)
-    assert larger["one:side"] == pytest.approx(9_900 * 0.01 / (1_900 * 0.02))
+    assert larger["one:side"] == pytest.approx(9_900 * 0.002 / (1_900 * 0.004))
     # The map has no water at all there, so only the land counts.
     assert larger["one:close"] == pytest.approx(9_900 / 7_000)
 

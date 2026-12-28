@@ -15,6 +15,9 @@ ENOUGH = 4
 MOST = 24
 #: More helpers or more years make hardly any difference, see benchmarks/README.md.
 YEARS_TO_LEARN = 15
+#: A gauge with so many times more or less water than the map has for the river is not on that
+#: river, but on a canal next to it. Of the other gauges, 1 in 50 is so far off.
+OFF_THE_MAP = 5
 
 
 def complete(
@@ -100,10 +103,15 @@ def at(
     order = about.gauge[_open(about, days)].tolist()
 
     def enough(flows: pd.DataFrame) -> bool:
-        return (flows.notna().sum(axis=1) >= ENOUGH).mean() > 0.9
+        return (_on_the_river(flows, about).notna().sum(axis=1) >= ENOUGH).mean() > 0.9
 
-    flows, notes = _load(order, range(first.year, last.year + 1), enough, progress)
-    flows = flows.reindex(days)
+    loaded, notes = _load(order, range(first.year, last.year + 1), enough, progress)
+    flows = _on_the_river(loaded, about).reindex(days)
+    canals = loaded.columns.difference(flows.columns).tolist()
+    if canals:
+        notes.append(
+            f"Without {_and(canals)}: there is too little or too much water for the river."
+        )
     for name in about.gauge[(about["where"] == "same place") & about.gauge.isin(flows.columns)]:
         notes.append(f"{name} measures right there: see regauge.complete({name!r}).")
     if place.note:
@@ -170,6 +178,18 @@ def _load(order: list[str], years, enough, progress: bool) -> tuple[pd.DataFrame
         without = [name for name in problems if problems[name] == problem]
         notes.append(f"Without {_and(without)}: {problem}")
     return pd.DataFrame() if flows is None else flows, notes
+
+
+def _on_the_river(flows: pd.DataFrame, about: pd.DataFrame) -> pd.DataFrame:
+    """The gauges with about as much water as the map has for the river that they were put on.
+
+    Where that is nobody, as in a desert, it is the map that is wrong.
+    """
+    usual = about.set_index("gauge").usual.reindex(flows.columns)
+    with np.errstate(divide="ignore"):
+        off = np.log(flows.mean() / usual).abs()
+    fits = ~(off > np.log(OFF_THE_MAP))
+    return flows.loc[:, fits] if fits.any() else flows
 
 
 def _open(about: pd.DataFrame, days: pd.DatetimeIndex, least: int = 1) -> np.ndarray:
