@@ -481,6 +481,9 @@ def test_asking_again_does_not_help_against_two_different_flows(
     pd.testing.assert_frame_equal(flows, again)
     assert "duplicate timestamp" in problems["nl_rws:tiel.waal"]
     assert still == problems
+    # The warning also stays when other years are asked for in between.
+    loading.flows(["nl_rws:tiel.waal"], [2022, 2023], progress=False)
+    assert loading.flows(["nl_rws:tiel.waal"], [2020, 2021], progress=False)[1] == problems
 
 
 @pytest.mark.network
